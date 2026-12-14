@@ -111,6 +111,76 @@ String signal(const String &csq) {
   return String(dbm) + " dBm (" + q + ")";
 }
 
+
+// Attend un texte precis dans la reponse du modem
+String attendre(const char *cle, uint32_t timeoutMs) {
+  String r;
+  uint32_t t0 = millis();
+  while (millis() - t0 < timeoutMs) {
+    while (Serial1.available()) r += (char)Serial1.read();
+    if (r.indexOf(cle) >= 0 || r.indexOf("ERROR") >= 0) break;
+    delay(10);
+  }
+  return r;
+}
+
+String cmd(const String &c, const char *cle, uint32_t timeoutMs) {
+  while (Serial1.available()) Serial1.read();
+  Serial1.print(c);
+  Serial1.print("\r\n");
+  return attendre(cle, timeoutMs);
+}
+
+// Test d'envoi : POST vers un service public qui renvoie ce qu'il recoit
+bool testEnvoi(const String &corps) {
+  Serial.println(">>> Test d'envoi par Internet...");
+  cmd("AT+CNCFG=0,1,\"" + String(APN) + "\"", "OK", 2000);
+  String act = cmd("AT+CNACT=0,1", "+APP PDP: 0,ACTIVE", 15000);
+  String ip = at("AT+CNACT?");
+  if (ip.indexOf("0,1,") < 0) {
+    Serial.println("Connexion Internet : ECHEC (" + ip + ")");
+    return false;
+  }
+  Serial.println("Connexion Internet : OK " + ip);
+  cmd("AT+SHDISC", "OK", 2000);
+  cmd("AT+SHCONF=\"URL\",\"http://httpbin.org\"", "OK", 2000);
+  cmd("AT+SHCONF=\"BODYLEN\",1024", "OK", 2000);
+  cmd("AT+SHCONF=\"HEADERLEN\",350", "OK", 2000);
+  String c = cmd("AT+SHCONN", "OK", 20000);
+  if (c.indexOf("OK") < 0) {
+    Serial.println("Connexion au serveur : ECHEC (" + c + ")");
+    return false;
+  }
+  cmd("AT+SHCHEAD", "OK", 2000);
+  cmd("AT+SHAHEAD=\"Content-Type\",\"application/json\"", "OK", 2000);
+  String p = cmd("AT+SHBOD=" + String(corps.length()) + ",10000", ">", 5000);
+  if (p.indexOf(">") >= 0) {
+    Serial1.print(corps);
+    attendre("OK", 5000);
+  }
+  String r = cmd("AT+SHREQ=\"/post\",3", "+SHREQ:", 30000);
+  int i = r.indexOf("+SHREQ:");
+  if (i < 0) {
+    Serial.println("Reponse du serveur : aucune (" + r + ")");
+    cmd("AT+SHDISC", "OK", 2000);
+    return false;
+  }
+  String ligne = r.substring(i);
+  ligne.trim();
+  Serial.println("Reponse du serveur : " + ligne);
+  int v2 = ligne.lastIndexOf(',');
+  int lon = ligne.substring(v2 + 1).toInt();
+  bool ok = ligne.indexOf(",200,") >= 0;
+  if (lon > 0) {
+    String d = cmd("AT+SHREAD=0," + String(lon > 600 ? 600 : lon), "OK", 8000);
+    int j = d.indexOf("\"json\"");
+    Serial.println("Le serveur a bien recu : " + (j >= 0 ? d.substring(j, j + 160) : d.substring(0, 200)));
+  }
+  cmd("AT+SHDISC", "OK", 2000);
+  Serial.println(ok ? ">>> ENVOI REUSSI : la carte parle a Internet." : ">>> Envoi : le serveur n'a pas repondu 200.");
+  return ok;
+}
+
 void setup() {
   Serial.begin(115200);
   delay(2500);
@@ -175,9 +245,20 @@ void loop() {
   Serial.println("SIM     : " + at("AT+CPIN?"));
   Serial.println("Radio   : " + at("AT+CFUN?") + "  (1 = allumee)");
   Serial.println("Signal  : " + signal(at("AT+CSQ")));
-  Serial.println("Reseau  : " + etatReseau(at("AT+CEREG?")));
+  String cereg = at("AT+CEREG?");
+  Serial.println("Reseau  : " + etatReseau(cereg));
   String cops = at("AT+COPS?", 3000);
   if (cops.indexOf('"') >= 0) Serial.println("Operateur : " + cops);
+
+  static int essais = 0;
+  static bool envoye = false;
+  bool inscrit = cereg.endsWith(",1") || cereg.endsWith(",5");
+  if (inscrit && !envoye && essais < 3) {
+    essais++;
+    String sig = signal(at("AT+CSQ"));
+    String corps = "{\"piano\":\"test-etabli\",\"signal\":\"" + sig + "\"}";
+    envoye = testEnvoi(corps);
+  }
 
   float t, h;
   if (shtPresent || lireSHT40(t, h)) {

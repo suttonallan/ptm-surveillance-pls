@@ -160,6 +160,8 @@ void setup() {
   at("AT+CMNB=1");    // LTE-M (Cat-M)
   at("AT+CGDCONT=1,\"IP\",\"" + String(APN) + "\"");
   at("AT+CFUN=1", 5000);
+  delay(2000);
+  at("AT+COPS=0", 5000);  // choix automatique de l'operateur
   Serial.println("Point d'acces : " + String(APN));
   Serial.println("Recherche du reseau LTE-M (peut prendre 1 a 3 minutes)...");
 }
@@ -170,6 +172,8 @@ void loop() {
   dernier = millis();
 
   Serial.println("------------------------------");
+  Serial.println("SIM     : " + at("AT+CPIN?"));
+  Serial.println("Radio   : " + at("AT+CFUN?") + "  (1 = allumee)");
   Serial.println("Signal  : " + signal(at("AT+CSQ")));
   Serial.println("Reseau  : " + etatReseau(at("AT+CEREG?")));
   String cops = at("AT+COPS?", 3000);

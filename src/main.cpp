@@ -21,7 +21,7 @@
 #define SHT_ADDR 0x44
 
 // Point d'acces Telnyx
-const char *APN = "data.telnyx.com";
+const char *APN = "data00.telnyx";  // APN officiel Telnyx (developers.telnyx.com)
 
 XPowersPMU PMU;
 TwoWire WireSHT = TwoWire(1);

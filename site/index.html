@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PTM - Installer le programme dans la carte</title>
+<script type="module" src="https://cdn.jsdelivr.net/npm/esp-web-tools@10/dist/web/install-button.js"></script>
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 20px; color: #1C1C1C; line-height: 1.5; }
+  h1 { font-size: 1.6em; margin-bottom: .2em; }
+  .accent { color: #B8860B; }
+  ol li { margin-bottom: .6em; }
+  .note { font-size: .9em; color: #555; margin-top: 2em; }
+  esp-web-install-button button[slot="activate"] { background: #B8860B; color: #fff; border: 0; padding: 14px 28px; font-size: 1.1em; border-radius: 6px; cursor: pointer; }
+</style>
+</head>
+<body>
+  <h1>Installer le programme <span class="accent">dans la carte</span></h1>
+  <p>Carte LilyGO T-SIM7080G-S3 — test de la SIM, du réseau LTE-M et du capteur d'humidité.</p>
+  <ol>
+    <li>Vérifie que l'<strong>antenne LTE</strong> est branchée (connecteur NBIoT) et que la <strong>SIM</strong> est en place.</li>
+    <li>Branche la carte au Mac avec le câble <strong>USB-C</strong>.</li>
+    <li>Clique sur <strong>Installer</strong>, choisis la carte dans la liste, puis confirme.</li>
+    <li>À la fin, choisis <strong>« Logs &amp; Console »</strong> pour voir la carte travailler en direct.</li>
+  </ol>
+  <esp-web-install-button manifest="manifest.json">
+    <button slot="activate">Installer</button>
+    <span slot="unsupported">Ouvre cette page dans <strong>Google Chrome</strong> sur ton Mac.</span>
+    <span slot="not-allowed">Cette page doit être ouverte en https.</span>
+  </esp-web-install-button>
+  <p class="note">Si la carte n'apparaît pas dans la liste : garde enfoncé le bouton <strong>BOOT</strong> de la carte, appuie une fois sur <strong>RST</strong>, relâche BOOT, puis clique de nouveau sur Installer.<br>Version __VERSION__</p>
+</body>
+</html>

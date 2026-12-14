@@ -26,6 +26,7 @@ const char *APN = "data00.telnyx";  // APN officiel Telnyx (developers.telnyx.co
 XPowersPMU PMU;
 TwoWire WireSHT = TwoWire(1);
 bool shtPresent = false;
+String iccid;
 
 String at(const String &cmd, uint32_t timeoutMs = 1500) {
   while (Serial1.available()) Serial1.read();
@@ -131,9 +132,13 @@ String cmd(const String &c, const char *cle, uint32_t timeoutMs) {
   return attendre(cle, timeoutMs);
 }
 
-// Test d'envoi : POST vers un service public qui renvoie ce qu'il recoit
-bool testEnvoi(const String &corps) {
-  Serial.println(">>> Test d'envoi par Internet...");
+// Envoi d'un message a Ivo (HTTPS, avec SNI pour Render)
+const char *HOTE = "assistant-gazelle-v5-api.onrender.com";
+const char *CHEMIN = "/api/surveillance/message";
+const char *VERSION = "pilote-1";
+
+bool envoyer(const String &corps) {
+  Serial.println(">>> Envoi du message a Ivo...");
   cmd("AT+CNCFG=0,1,\"" + String(APN) + "\"", "OK", 2000);
   String act = cmd("AT+CNACT=0,1", "+APP PDP: 0,ACTIVE", 15000);
   String ip = at("AT+CNACT?");
@@ -143,7 +148,10 @@ bool testEnvoi(const String &corps) {
   }
   Serial.println("Connexion Internet : OK " + ip);
   cmd("AT+SHDISC", "OK", 2000);
-  cmd("AT+SHCONF=\"URL\",\"http://httpbin.org\"", "OK", 2000);
+  cmd("AT+CSSLCFG=\"sslversion\",1,3", "OK", 2000);
+  cmd("AT+CSSLCFG=\"sni\",1,\"" + String(HOTE) + "\"", "OK", 2000);
+  cmd("AT+SHSSL=1,\"\"", "OK", 2000);
+  cmd("AT+SHCONF=\"URL\",\"https://" + String(HOTE) + "\"", "OK", 2000);
   cmd("AT+SHCONF=\"BODYLEN\",1024", "OK", 2000);
   cmd("AT+SHCONF=\"HEADERLEN\",350", "OK", 2000);
   String c = cmd("AT+SHCONN", "OK", 20000);
@@ -158,7 +166,7 @@ bool testEnvoi(const String &corps) {
     Serial1.print(corps);
     attendre("OK", 5000);
   }
-  String r = cmd("AT+SHREQ=\"/post\",3", "+SHREQ:", 30000);
+  String r = cmd("AT+SHREQ=\"" + String(CHEMIN) + "\",3", "+SHREQ:", 90000);  // Render peut mettre 60 s a se reveiller
   int i = r.indexOf("+SHREQ:");
   if (i < 0) {
     Serial.println("Reponse du serveur : aucune (" + r + ")");
@@ -173,11 +181,10 @@ bool testEnvoi(const String &corps) {
   bool ok = ligne.indexOf(",200,") >= 0;
   if (lon > 0) {
     String d = cmd("AT+SHREAD=0," + String(lon > 600 ? 600 : lon), "OK", 8000);
-    int j = d.indexOf("\"json\"");
-    Serial.println("Le serveur a bien recu : " + (j >= 0 ? d.substring(j, j + 160) : d.substring(0, 200)));
+    Serial.println("Reponse d'Ivo : " + d.substring(0, 200));
   }
   cmd("AT+SHDISC", "OK", 2000);
-  Serial.println(ok ? ">>> ENVOI REUSSI : la carte parle a Internet." : ">>> Envoi : le serveur n'a pas repondu 200.");
+  Serial.println(ok ? ">>> ENVOI REUSSI : Ivo a recu le message." : ">>> Envoi : Ivo n'a pas repondu 200.");
   return ok;
 }
 
@@ -223,7 +230,10 @@ void setup() {
   } else {
     Serial.println("SIM : ABSENTE ou illisible (" + cpin + "). Debranche, verifie la carte SIM, rebranche.");
   }
-  Serial.println("Numero de la SIM (ICCID) : " + at("AT+CCID"));
+  iccid = at("AT+CCID");
+  iccid.replace("+CCID:", "");
+  iccid.trim();
+  Serial.println("Numero de la SIM (ICCID) : " + iccid);
 
   at("AT+CFUN=0", 5000);
   at("AT+CNMP=38");   // LTE seulement
@@ -250,14 +260,21 @@ void loop() {
   String cops = at("AT+COPS?", 3000);
   if (cops.indexOf('"') >= 0) Serial.println("Operateur : " + cops);
 
-  static int essais = 0;
-  static bool envoye = false;
+  // Envoi : des que le reseau est trouve, puis toutes les 30 minutes tant que le courant est la.
+  static uint32_t dernierEnvoi = 0;
+  static bool dejaEnvoye = false;
   bool inscrit = cereg.endsWith(",1") || cereg.endsWith(",5");
-  if (inscrit && !envoye && essais < 3) {
-    essais++;
-    String sig = signal(at("AT+CSQ"));
-    String corps = "{\"piano\":\"test-etabli\",\"signal\":\"" + sig + "\"}";
-    envoye = testEnvoi(corps);
+  if (inscrit && (!dejaEnvoye || millis() - dernierEnvoi > 30UL * 60UL * 1000UL)) {
+    dernierEnvoi = millis();
+    String csq = at("AT+CSQ");
+    int p = csq.indexOf(':'), c = csq.indexOf(',');
+    int rssi = (p >= 0 && c > p) ? csq.substring(p + 1, c).toInt() : 99;
+    String corps = "{\"iccid\":\"" + iccid + "\",\"version\":\"" + String(VERSION) + "\"";
+    if (rssi != 99) corps += ",\"signal_dbm\":" + String(-113 + 2 * rssi);
+    float th, hh;
+    if (lireSHT40(th, hh)) corps += ",\"humidite\":" + String(hh, 1) + ",\"temperature\":" + String(th, 1);
+    corps += "}";
+    if (envoyer(corps)) dejaEnvoye = true;
   }
 
   float t, h;

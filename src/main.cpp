@@ -213,13 +213,21 @@ void setup() {
   pinMode(MODEM_PWR, OUTPUT);
   Serial1.begin(115200, SERIAL_8N1, MODEM_RXD, MODEM_TXD);
   Serial.println("Demarrage du modem...");
-  if (!modemRepond()) {
-    allumerModem();
-    delay(3000);
+  // Comme les exemples LilyGO : on reessaie jusqu'a ~60 s, avec une impulsion
+  // sur PWRKEY toutes les 10 tentatives (le modem met 5 a 10 s a demarrer).
+  bool ok = false;
+  for (int essai = 0; essai < 40 && !ok; essai++) {
+    ok = modemRepond();
+    if (!ok && essai % 10 == 0) {
+      Serial.println("  impulsion de demarrage du modem...");
+      allumerModem();
+      delay(5000);
+    }
   }
-  if (!modemRepond()) {
-    Serial.println("ERREUR : le modem ne repond pas. Verifie l'antenne et redemarre la carte.");
-    return;
+  if (!ok) {
+    Serial.println("ERREUR : le modem ne repond pas. Debranche la carte 10 s, puis rebranche.");
+    delay(10000);
+    ESP.restart();
   }
   Serial.println("Modem : OK");
   at("ATE0");

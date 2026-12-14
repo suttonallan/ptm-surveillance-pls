@@ -205,6 +205,7 @@ void setup() {
     Serial.println("Alimentation : OK");
   }
 
+  analogSetPinAttenuation(1, ADC_11db);  // IO1 : plage 0 a ~3,1 V
   WireSHT.begin(SHT_SDA, SHT_SCL, 100000);
   float t, h;
   shtPresent = lireSHT40(t, h);
@@ -275,6 +276,20 @@ void loop() {
     if (lireSHT40(th, hh)) corps += ",\"humidite\":" + String(hh, 1) + ",\"temperature\":" + String(th, 1);
     corps += "}";
     if (envoyer(corps)) dejaEnvoye = true;
+  }
+
+  // Mesure de la Smart Bar sur IO1 (a travers 1,1 MOhm) : 2000 lectures en ~0,5 s
+  {
+    uint32_t mn = 99999, mx = 0, somme = 0;
+    const int N = 2000;
+    for (int i = 0; i < N; i++) {
+      uint32_t v = analogReadMilliVolts(1);
+      if (v < mn) mn = v;
+      if (v > mx) mx = v;
+      somme += v;
+      delayMicroseconds(250);
+    }
+    Serial.printf("Smart Bar (IO1) : min %u mV  max %u mV  moyenne %u mV\n", mn, mx, somme / N);
   }
 
   float t, h;

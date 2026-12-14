@@ -123,8 +123,8 @@ void setup() {
     PMU.disableTSPinMeasure();
     PMU.setDC3Voltage(3000);   // alimentation du modem
     PMU.enableDC3();
-    PMU.setBLDO2Voltage(3300); // convertisseur de niveau du modem
-    PMU.enableBLDO2();
+    PMU.setBLDO1Voltage(3300); // convertisseur de niveau ESP32 <-> modem (ne jamais couper)
+    PMU.enableBLDO1();
     Serial.println("Alimentation : OK");
   }
 

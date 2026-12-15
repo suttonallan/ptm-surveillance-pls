@@ -135,7 +135,7 @@ String cmd(const String &c, const char *cle, uint32_t timeoutMs) {
 // Envoi d'un message a Ivo (HTTPS, avec SNI pour Render)
 const char *HOTE = "assistant-gazelle-v5-api.onrender.com";
 const char *CHEMIN = "/api/surveillance/message";
-const char *VERSION = "pilote-2";
+const char *VERSION = "pilote-3";
 
 bool envoyer(const String &corps) {
   Serial.println(">>> Envoi du message a Ivo...");
@@ -268,16 +268,16 @@ void loop() {
   String cops = at("AT+COPS?", 3000);
   if (cops.indexOf('"') >= 0) Serial.println("Operateur : " + cops);
 
-  // Envoi : des que le reseau est trouve, puis toutes les 30 minutes tant que le courant est la.
+  // Envoi : des que le reseau est trouve, puis toutes les 15 minutes tant que le courant est la.
   static uint32_t dernierEnvoi = 0;
   static bool dejaEnvoye = false;
   bool inscrit = cereg.endsWith(",1") || cereg.endsWith(",5");
-  if (inscrit && (!dejaEnvoye || millis() - dernierEnvoi > 30UL * 60UL * 1000UL)) {
+  if (inscrit && (!dejaEnvoye || millis() - dernierEnvoi > 15UL * 60UL * 1000UL)) {
     dernierEnvoi = millis();
     String csq = at("AT+CSQ");
     int p = csq.indexOf(':'), c = csq.indexOf(',');
     int rssi = (p >= 0 && c > p) ? csq.substring(p + 1, c).toInt() : 99;
-    String corps = "{\"iccid\":\"" + iccid + "\",\"version\":\"" + String(VERSION) + "\"";
+    String corps = "{\"iccid\":\"" + iccid + "\",\"version\":\"" + String(VERSION) + "\",\"uptime_s\":" + String(millis() / 1000);
     if (rssi != 99) corps += ",\"signal_dbm\":" + String(-113 + 2 * rssi);
     float th, hh;
     if (lireSHT40(th, hh)) corps += ",\"humidite\":" + String(hh, 1) + ",\"temperature\":" + String(th, 1);

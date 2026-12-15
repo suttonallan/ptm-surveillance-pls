@@ -1,7 +1,7 @@
 // PTM - Surveillance PLS sur carte Particle Boron (BRN404X)
 // Le boitier s'alimente sur la prise des barres de la boite Dampp-Chaser (pas de batterie).
-// A chaque mise sous tension, puis toutes les 30 min, il publie l'evenement "pls" :
-//   {"humidite":45.2,"temperature":20.1,"signal_dbm":-95,"version":"boron-1"}
+// A chaque mise sous tension, puis toutes les 15 min, il publie l'evenement "pls" :
+//   {"humidite":45.2,"temperature":20.1,"signal_dbm":-95,"version":"boron-1","uptime_s":123}
 // Un webhook Particle relaie cet evenement vers Ivo (POST /api/surveillance/particle).
 // Capteur SHT40 : VIN -> 3V3, GND -> GND, SDA -> SDA (D0), SCL -> SCL (D1).
 
@@ -12,7 +12,7 @@ SerialLogHandler journal(LOG_LEVEL_INFO);
 
 const char *VERSION = "boron-1";
 const uint8_t SHT_ADDR = 0x44;
-const std::chrono::minutes INTERVALLE = 30min;
+const std::chrono::minutes INTERVALLE = 15min;
 
 unsigned long dernierEnvoi = 0;
 bool premierEnvoiFait = false;
@@ -50,6 +50,7 @@ void envoyer() {
   }
   if (dbm < 0) w.name("signal_dbm").value(dbm);
   w.name("version").value(VERSION);
+  w.name("uptime_s").value((unsigned)System.uptime());
   w.endObject();
   w.buffer()[std::min(w.bufferSize(), w.dataSize())] = 0;
 

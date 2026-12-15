@@ -1,0 +1,19 @@
+name: Programme Boron
+on:
+  push:
+    paths: ['particle/**', '.github/workflows/boron.yml']
+  workflow_dispatch:
+jobs:
+  compiler:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: compile
+        uses: particle-iot/compile-action@v1
+        with:
+          particle-platform-name: boron
+          sources-folder: particle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: programme-boron
+          path: ${{ steps.compile.outputs.firmware-path }}

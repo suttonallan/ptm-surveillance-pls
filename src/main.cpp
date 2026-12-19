@@ -135,7 +135,7 @@ String cmd(const String &c, const char *cle, uint32_t timeoutMs) {
 // Envoi d'un message a Ivo (HTTPS, avec SNI pour Render)
 const char *HOTE = "assistant-gazelle-v5-api.onrender.com";
 const char *CHEMIN = "/api/surveillance/message";
-const char *VERSION = "pilote-3";
+const char *VERSION = "pilote-4";
 
 bool envoyer(const String &corps) {
   Serial.println(">>> Envoi du message a Ivo...");
@@ -202,6 +202,12 @@ void setup() {
     PMU.enableDC3();
     PMU.setBLDO1Voltage(3300); // convertisseur de niveau ESP32 <-> modem (ne jamais couper)
     PMU.enableBLDO1();
+    // Pile 18650 (facultative) : recharge à 4,2 V, 500 mA, mesure de sa tension.
+    PMU.setChargeTargetVoltage(XPOWERS_AXP2101_CHG_VOL_4V2);
+    PMU.setChargerConstantCurr(XPOWERS_AXP2101_CHG_CUR_500MA);
+    PMU.enableBattDetection();
+    PMU.enableBattVoltageMeasure();
+    PMU.enableVbusVoltageMeasure();
     Serial.println("Alimentation : OK");
   }
 
@@ -272,6 +278,12 @@ void loop() {
   static uint32_t dernierEnvoi = 0;
   static bool dejaEnvoye = false;
   bool inscrit = cereg.endsWith(",1") || cereg.endsWith(",5");
+  // Source du courant : prise des barres (VBUS) ou pile. Au changement, on envoie tout de suite :
+  // le passage pile -> barres marque une reprise de la déshumidification.
+  bool barres = PMU.isVbusIn();
+  static int barresPrec = -1;
+  if (barresPrec != -1 && (int)barres != barresPrec) dejaEnvoye = false;
+  barresPrec = barres;
   if (inscrit && (!dejaEnvoye || millis() - dernierEnvoi > 15UL * 60UL * 1000UL)) {
     dernierEnvoi = millis();
     String csq = at("AT+CSQ");
@@ -279,6 +291,8 @@ void loop() {
     int rssi = (p >= 0 && c > p) ? csq.substring(p + 1, c).toInt() : 99;
     String corps = "{\"iccid\":\"" + iccid + "\",\"version\":\"" + String(VERSION) + "\",\"uptime_s\":" + String(millis() / 1000);
     if (rssi != 99) corps += ",\"signal_dbm\":" + String(-113 + 2 * rssi);
+    corps += ",\"barres\":" + String(barres ? 1 : 0);
+    if (PMU.isBatteryConnect()) corps += ",\"pile_mv\":" + String(PMU.getBattVoltage());
     float th, hh;
     if (lireSHT40(th, hh)) corps += ",\"humidite\":" + String(hh, 1) + ",\"temperature\":" + String(th, 1);
     corps += "}";

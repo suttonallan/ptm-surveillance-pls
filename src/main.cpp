@@ -1,6 +1,7 @@
 // PTM - Test de la carte LilyGO T-SIM7080G-S3
 // 1) allume le modem, 2) lit la SIM, 3) cherche le reseau LTE-M,
 // 4) lit le capteur SHT40 s'il est branche (SDA=IO21, SCL=IO47).
+// 5) lit le capteur AHT20 de la piece s'il est branche (memes fils que le SHT40).
 // Rien n'est ecrit dans la memoire de la carte.
 
 #include <Arduino.h>
@@ -19,6 +20,9 @@
 #define SHT_SDA 21
 #define SHT_SCL 47
 #define SHT_ADDR 0x44
+
+// Capteur AHT20 de la piece (facultatif) : memes broches que le SHT40, adresse differente
+#define AHT_ADDR 0x38
 
 // Point d'acces Telnyx
 const char *APN = "data00.telnyx";  // APN officiel Telnyx (developers.telnyx.com)
@@ -85,6 +89,45 @@ bool lireSHT40(float &tC, float &hr) {
   return true;
 }
 
+uint8_t crcAHT(const uint8_t *d, int n) {
+  uint8_t c = 0xFF;
+  for (int i = 0; i < n; i++) {
+    c ^= d[i];
+    for (int k = 0; k < 8; k++) c = (c & 0x80) ? (uint8_t)((c << 1) ^ 0x31) : (uint8_t)(c << 1);
+  }
+  return c;
+}
+
+// Capteur de la piece. Retourne false s'il est absent, occupe ou illisible :
+// le message part alors sans ces valeurs, comme avant.
+bool lireAHT20(float &tC, float &hr) {
+  if (WireSHT.requestFrom(AHT_ADDR, 1) != 1) return false;
+  uint8_t etat = WireSHT.read();
+  if (!(etat & 0x08)) {  // pas encore calibre depuis la mise sous tension
+    WireSHT.beginTransmission(AHT_ADDR);
+    WireSHT.write(0xBE);
+    WireSHT.write(0x08);
+    WireSHT.write(0x00);
+    if (WireSHT.endTransmission() != 0) return false;
+    delay(10);
+  }
+  WireSHT.beginTransmission(AHT_ADDR);
+  WireSHT.write(0xAC);
+  WireSHT.write(0x33);
+  WireSHT.write(0x00);
+  if (WireSHT.endTransmission() != 0) return false;
+  delay(90);
+  if (WireSHT.requestFrom(AHT_ADDR, 7) != 7) return false;
+  uint8_t b[7];
+  for (int i = 0; i < 7; i++) b[i] = WireSHT.read();
+  if ((b[0] & 0x80) || crcAHT(b, 6) != b[6]) return false;
+  uint32_t rh = ((uint32_t)b[1] << 12) | ((uint32_t)b[2] << 4) | (b[3] >> 4);
+  uint32_t rt = ((uint32_t)(b[3] & 0x0F) << 16) | ((uint32_t)b[4] << 8) | b[5];
+  hr = 100.0f * rh / 1048576.0f;
+  tC = 200.0f * rt / 1048576.0f - 50.0f;
+  return true;
+}
+
 String etatReseau(const String &cereg) {
   // +CEREG: n,stat
   int v = cereg.lastIndexOf(',');
@@ -135,7 +178,7 @@ String cmd(const String &c, const char *cle, uint32_t timeoutMs) {
 // Envoi d'un message a Ivo (HTTPS, avec SNI pour Render)
 const char *HOTE = "assistant-gazelle-v5-api.onrender.com";
 const char *CHEMIN = "/api/surveillance/message";
-const char *VERSION = "pilote-4";
+const char *VERSION = "pilote-5";
 
 bool envoyer(const String &corps) {
   Serial.println(">>> Envoi du message a Ivo...");
@@ -215,6 +258,7 @@ void setup() {
   float t, h;
   shtPresent = lireSHT40(t, h);
   Serial.println(shtPresent ? "Capteur SHT40 : trouve" : "Capteur SHT40 : pas branche (normal pour l'instant)");
+  Serial.println(lireAHT20(t, h) ? "Capteur de la piece AHT20 : trouve" : "Capteur de la piece AHT20 : pas branche (facultatif)");
 
   pinMode(MODEM_PWR, OUTPUT);
   Serial1.begin(115200, SERIAL_8N1, MODEM_RXD, MODEM_TXD);
@@ -295,6 +339,8 @@ void loop() {
     if (PMU.isBatteryConnect()) corps += ",\"pile_mv\":" + String(PMU.getBattVoltage());
     float th, hh;
     if (lireSHT40(th, hh)) corps += ",\"humidite\":" + String(hh, 1) + ",\"temperature\":" + String(th, 1);
+    float tp, hp;
+    if (lireAHT20(tp, hp)) corps += ",\"piece_humidite\":" + String(hp, 1) + ",\"piece_temperature\":" + String(tp, 1);
     corps += "}";
     if (envoyer(corps)) dejaEnvoye = true;
   }
@@ -306,4 +352,5 @@ void loop() {
       Serial.printf("Humidite : %.1f %%   Temperature : %.1f C\n", h, t);
     }
   }
+  if (lireAHT20(t, h)) Serial.printf("Piece : %.1f C   Humidite : %.1f %%\n", t, h);
 }

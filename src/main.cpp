@@ -219,11 +219,16 @@ uint16_t lirePile() {
 }
 
 bool lireBac(float &c) {
-  pinMode(BAC_ADC, INPUT_PULLDOWN);  // rien de branche : la broche tombe a 0
-  analogSetPinAttenuation(BAC_ADC, ADC_11db);
+  // Sans sonde, la broche flotte : elle garde la charge qu'on vient de lui donner. Avec la sonde,
+  // les deux lectures sont presque egales. (La lecture analogique coupe elle-meme le tirage interne.)
+  analogReadMilliVolts(BAC_ADC);
+  pinMode(BAC_ADC, INPUT_PULLDOWN);
   delay(5);
-  if (analogReadMilliVolts(BAC_ADC) < 150) return false;
-  pinMode(BAC_ADC, INPUT);
+  int bas = analogReadMilliVolts(BAC_ADC);
+  pinMode(BAC_ADC, INPUT_PULLUP);
+  delay(5);
+  int haut = analogReadMilliVolts(BAC_ADC);
+  if (abs(haut - bas) > 300) return false;
   delay(5);
   uint32_t mv = 0;
   for (int i = 0; i < 16; i++) mv += analogReadMilliVolts(BAC_ADC);

@@ -7,7 +7,7 @@ Carte LilyGO T-SIM7080G-S3 + SIM Telnyx (LTE-M) + capteur SHT40.
 - À chaque envoi sur `main`, GitHub Actions compile et republie la page.
 
 Branchements du capteur SHT40 : VIN→DC1 (3,3 V), GND→GND, SDA→IO21, SCL→IO47.
-Smart Bar : abandonnée (14 déc. 2026). Le signal est trop faible pour être lu ; le manque d'eau se détecte par 24 h sans barres (ou plus de 26 h de silence) et, plus tard, par le ralentissement du rythme des messages.
+Smart Bar : abandonnée (14 déc. 2026). Le signal est trop faible pour être lu ; le manque d'eau se détecte par l'humidité du piano, par plus de 26 h de silence et, à venir, par la sonde sur la chauffe du bac et, plus tard, par le ralentissement du rythme des messages.
 Note : IO21 et IO47 sont libres tant qu'aucune caméra n'est branchée.
 
 

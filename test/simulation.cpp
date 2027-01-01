@@ -57,6 +57,12 @@ int main() {
   // pile effondree pendant un envoi : plus de radio avant le retour des barres
   m.effondree = 1; lectureDue(m, 200000, false); assert(!envoiDu(m, 200000, false, false));
   lectureDue(m, 200100, true); assert(envoiDu(m, 200100, true, false));
+  // pile posee d'abord, carte branchee ensuite : message des le branchement
+  m.magie = 0; memoirePrete(m, 0); lectureDue(m, 0, false); noterEchecEnvoi(m, 0, false); assert(!envoiDu(m, 60, false, false));
+  lectureDue(m, 120, true); assert(envoiDu(m, 120, true, false));
+  // echecs sur pile, puis barres de retour : 30 min au plus
+  noterSucces(m, 200, true); lectureDue(m, 300, false); m.offSignale = 1; noterEchecEnvoi(m, 300, false); noterEchecEnvoi(m, 300, false);
+  lectureDue(m, 400, true); assert(envoiDu(m, 400 + 1800, true, false));
   // memoire au hasard : effacee
   memset(&m, 0xA5, sizeof m); memoirePrete(m, 7); assert(m.n == 0 && m.magie == MAGIE);
   puts("TOUT EST BON");

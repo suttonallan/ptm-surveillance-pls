@@ -57,6 +57,13 @@ inline void memoirePrete(Memoire &m, uint32_t maintenant) {
 // Note l'etat des barres. Retourne true s'il faut prendre une lecture maintenant.
 inline bool lectureDue(Memoire &m, uint32_t t, bool barres) {
   m.dernierVu = t;
+  // Retour des barres : ne pas attendre la fin d'un long delai pris sur pile. Jamais envoye : tout
+  // de suite. Sinon 30 min au plus, pour ne pas essayer a chaque bascule pendant une panne de reseau.
+  if (barres && m.barresPrec != 1 && m.essaiApres > t) {
+    if (!m.dejaEnvoye) m.essaiApres = 0;
+    else if (m.essaiApres > t + HEURE_S / 2) m.essaiApres = t + HEURE_S / 2;
+    m.echecs = 0;
+  }
   // barres eteintes : le compte part de la derniere fois qu'on les a vues allumees
   if (barres) { m.barresVues = t; m.faibleTentee = 0; m.effondree = 0; }
   bool due = m.n == 0 || m.barresPrec != (barres ? 1 : 0) || t - m.l[m.n - 1].t >= LECTURE_S;

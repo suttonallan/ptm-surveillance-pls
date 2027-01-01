@@ -357,6 +357,7 @@ bool demarrerModem() {
     delay(1000);
   }
   Serial.println("Numero de la SIM (ICCID) : " + iccid);
+  if (iccid.length() < 18) return false;  // sans numero, Ivo refuserait le message
   at("AT+CFUN=0", 5000);
   at("AT+CNMP=38");   // LTE seulement
   at("AT+CMNB=1");    // LTE-M (Cat-M)

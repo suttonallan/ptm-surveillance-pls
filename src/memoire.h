@@ -1,0 +1,100 @@
+// Memoire des lectures et decision d'envoyer. Aucun acces au materiel ici :
+// ce fichier se teste sur un ordinateur (test/simulation.cpp).
+#pragma once
+#include <stdint.h>
+#include <string.h>
+
+// Le piano peut passer 24 h sans systeme. Il suffit donc de savoir, en un jour :
+//   1. un bilan par jour, de preference pendant que les barres sont allumees (pile epargnee) ;
+//   2. un message des que les barres sont eteintes depuis 24 h de suite (eau ou branchement) ;
+//   3. un message quand elles reviennent apres ce signalement.
+const uint32_t HEURE_S = 3600UL;
+const uint32_t BILAN_BARRES_S = 20UL * HEURE_S;   // barres allumees : bilan des 20 h
+const uint32_t BILAN_MAX_S = 24UL * HEURE_S;      // sinon, au plus tard a 24 h
+const uint32_t BARRES_OFF_S = 24UL * HEURE_S;     // barres eteintes trop longtemps
+const uint32_t LECTURE_S = HEURE_S;               // une lecture par heure, plus une a chaque bascule
+const int MAX_LECTURES = 200;
+const uint32_t MAGIE = 0x50544D38UL;
+
+struct Lecture {
+  uint32_t t;      // secondes depuis la mise sous tension
+  int16_t h10;     // humidite x 10, -1 = pas lue
+  int16_t c10;     // temperature x 10
+  uint8_t barres;  // 1 = allumees, 0 = sur pile
+};
+
+struct Memoire {
+  uint32_t magie;
+  uint32_t dernierVu;      // derniere heure connue (detecte une horloge repartie a zero)
+  uint32_t dernierEnvoi;
+  uint32_t essaiApres;     // pas d'essai avant cette heure
+  uint32_t barresVues;     // derniere fois que les barres etaient allumees (ou demarrage)
+  uint8_t dejaEnvoye;
+  uint8_t echecs;
+  uint8_t barresPrec;      // 2 = inconnu
+  uint8_t offSignale;      // « barres eteintes depuis 24 h » deja envoye
+  uint8_t faibleTentee;    // dernier message de pile faible deja tente
+  uint16_t n;
+  Lecture l[MAX_LECTURES];
+};
+
+// A appeler a chaque demarrage. Efface tout si la memoire ou l'horloge n'a pas survecu.
+inline void memoirePrete(Memoire &m, uint32_t maintenant) {
+  if (m.magie == MAGIE && m.n <= MAX_LECTURES && maintenant >= m.dernierVu) return;
+  memset(&m, 0, sizeof(m));
+  m.magie = MAGIE;
+  m.barresPrec = 2;
+  m.barresVues = maintenant;
+  m.dernierVu = maintenant;
+}
+
+// Note l'etat des barres. Retourne true s'il faut prendre une lecture maintenant.
+inline bool lectureDue(Memoire &m, uint32_t t, bool barres) {
+  m.dernierVu = t;
+  // barres eteintes : le compte part de la derniere fois qu'on les a vues allumees
+  if (barres) { m.barresVues = t; m.faibleTentee = 0; }
+  bool due = m.n == 0 || m.barresPrec != (barres ? 1 : 0) || t - m.l[m.n - 1].t >= LECTURE_S;
+  // apres un envoi, la memoire est vide mais l'etat reste connu : attendre l'heure suivante
+  if (m.n == 0 && m.dejaEnvoye && m.barresPrec == (barres ? 1 : 0) && t - m.dernierEnvoi < LECTURE_S) due = false;
+  m.barresPrec = barres ? 1 : 0;
+  return due;
+}
+
+inline void ajouterLecture(Memoire &m, uint32_t t, int16_t h10, int16_t c10, bool barres) {
+  if (m.n >= MAX_LECTURES) {  // pleine : on perd la plus ancienne
+    memmove(&m.l[0], &m.l[1], sizeof(Lecture) * (MAX_LECTURES - 1));
+    m.n = MAX_LECTURES - 1;
+  }
+  m.l[m.n++] = {t, h10, c10, (uint8_t)(barres ? 1 : 0)};
+}
+
+inline void retirerLectures(Memoire &m, int k) {
+  if (k >= m.n) { m.n = 0; return; }
+  memmove(&m.l[0], &m.l[k], sizeof(Lecture) * (m.n - k));
+  m.n -= k;
+}
+
+inline bool envoiDu(const Memoire &m, uint32_t t, bool barres, bool pileFaible) {
+  if (t < m.essaiApres) return false;
+  if (!barres && pileFaible) return !m.faibleTentee;  // un seul dernier message, puis plus de radio
+  if (!m.dejaEnvoye) return true;                     // mise sous tension
+  if (barres && m.offSignale) return true;            // retour a la normale
+  if (!barres && !m.offSignale && t - m.barresVues >= BARRES_OFF_S) return true;
+  if (barres && (t - m.dernierEnvoi >= BILAN_BARRES_S || m.n >= MAX_LECTURES - 20)) return true;
+  return t - m.dernierEnvoi >= BILAN_MAX_S;
+}
+
+inline void noterSucces(Memoire &m, uint32_t t, bool barres) {
+  m.dejaEnvoye = 1;
+  m.dernierEnvoi = t;
+  m.essaiApres = 0;
+  m.echecs = 0;
+  if (barres) m.offSignale = 0;
+  else if (t - m.barresVues >= BARRES_OFF_S) m.offSignale = 1;
+}
+
+// Panne de reseau : sur pile, 1 h puis toutes les 4 h ; sur les barres, 30 min.
+inline void noterEchecEnvoi(Memoire &m, uint32_t t, bool barres) {
+  if (m.echecs < 250) m.echecs++;
+  m.essaiApres = t + (barres ? HEURE_S / 2 : (m.echecs <= 1 ? HEURE_S : 4 * HEURE_S));
+}

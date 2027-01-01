@@ -1,8 +1,9 @@
-// PTM - Test de la carte LilyGO T-SIM7080G-S3
+// PTM - Surveillance PLS, carte LilyGO T-SIM7080G-S3
 // 1) allume le modem, 2) lit la SIM, 3) cherche le reseau LTE-M,
 // 4) lit le capteur SHT40 s'il est branche (SDA=IO21, SCL=IO47).
 // 5) lit le capteur AHT20 de la piece s'il est branche (memes fils que le SHT40).
-// 6) sur pile (barres eteintes), dort entre les messages pour economiser la pile.
+// 6) garde une lecture par heure en memoire et envoie un bilan par jour (memoire.h) ;
+//    sur pile (barres eteintes), la carte dort entre les lectures.
 // Rien n'est ecrit dans la memoire de la carte.
 
 #include <Arduino.h>
@@ -12,6 +13,7 @@
 #include "esp_system.h"
 #define XPOWERS_CHIP_AXP2101
 #include "XPowersLib.h"
+#include "memoire.h"
 
 // Broches internes de la carte (schema LilyGO)
 #define PMU_SDA 15
@@ -34,7 +36,6 @@ const char *APN = "data00.telnyx";  // APN officiel Telnyx (developers.telnyx.co
 
 XPowersPMU PMU;
 TwoWire WireSHT = TwoWire(1);
-bool shtPresent = false;
 String iccid;
 
 String at(const String &cmd, uint32_t timeoutMs = 1500) {
@@ -183,28 +184,46 @@ String cmd(const String &c, const char *cle, uint32_t timeoutMs) {
 // Envoi d'un message a Ivo (HTTPS, avec SNI pour Render)
 const char *HOTE = "assistant-gazelle-v5-api.onrender.com";
 const char *CHEMIN = "/api/surveillance/message";
-const char *VERSION = "pilote-6";
+const char *VERSION = "pilote-7";
 
 // --- Economie de la pile -------------------------------------------------------
-// Barres allumees : rien ne change, un message aux 15 min et la pile se recharge.
-// Barres eteintes : un message, puis la carte dort, modem coupe. Elle se reveille
-//   - des que le courant des barres revient (signal de la puce d'alimentation) ;
-//   - aux 10 min, une fraction de seconde, pour verifier ce courant elle-meme ;
-//   - aux 4 h pour envoyer un message (l'alerte de silence est a 8 h).
-const uint32_t ENVOI_PILE_S = 4UL * 3600UL;
-const uint32_t REESSAI_S = 3600UL;             // envoi rate sur pile : on reessaie 1 h plus tard
+// Une lecture par heure et a chaque bascule, gardee en memoire ; un bilan par jour.
+// Les regles (quand lire, quand envoyer) sont dans memoire.h.
+// Barres allumees : la carte reste eveillee, modem eteint entre les bilans.
+// Barres eteintes : la carte dort. Elle se reveille des que le courant des barres revient,
+// et aux 10 min, une fraction de seconde, pour verifier ce courant elle-meme.
 const uint32_t COUP_D_OEIL_S = 600UL;
-const uint32_t EVEIL_MAX_MS = 5UL * 60UL * 1000UL;  // sur pile : aucun nouvel essai d'envoi apres 5 min d'eveil
-const uint16_t PILE_FAIBLE_MV = 3300;          // sous ce seuil : un dernier message, puis plus rien
+const uint32_t SESSION_PILE_MS = 4UL * 60UL * 1000UL;     // recherche du reseau, sur pile
+const uint32_t SESSION_BARRES_MS = 15UL * 60UL * 1000UL;  // recherche du reseau, sur les barres
+const uint16_t PILE_FAIBLE_MV = 3300;  // sous ce seuil : un dernier message, puis plus de radio
 
-// Gardes pendant le sommeil, effaces a la mise sous tension.
-RTC_DATA_ATTR uint32_t prochainEnvoi = 0;
-RTC_DATA_ATTR bool faibleAnnoncee = false;
+// Survit au sommeil et a un redemarrage du programme, pas a une coupure totale du courant.
+RTC_NOINIT_ATTR Memoire mem;
 bool pmuOk = false;
-uint16_t pileRepos = 0;  // tension lue avant d'allumer le modem (0 = pas de pile)
+uint16_t pileRepos = 0;  // tension lue modem eteint (0 = pas de pile)
 
 // Secondes depuis la mise sous tension, sommeil compris.
 uint32_t maintenantS() { return (uint32_t)time(nullptr); }
+
+// Sans puce d'alimentation lisible, on suppose le courant present : la carte ne dort pas.
+bool barresAllumees() { return !pmuOk || PMU.isVbusIn(); }
+
+uint16_t lirePile() {
+  if (!pmuOk || !PMU.isBatteryConnect()) return 0;
+  return PMU.getBattVoltage();
+}
+
+// Note l'etat des barres et prend une lecture s'il le faut.
+void observer() {
+  uint32_t t = maintenantS();
+  bool barres = barresAllumees();
+  if (!lectureDue(mem, t, barres)) return;
+  float c = 0, h = 0;
+  bool lu = lireSHT40(c, h);
+  ajouterLecture(mem, t, lu ? (int16_t)lroundf(h * 10) : -1, lu ? (int16_t)lroundf(c * 10) : 0, barres);
+  Serial.printf("Lecture %u : barres %s, humidite %.1f %%, temperature %.1f C\n",
+                mem.n, barres ? "allumees" : "eteintes", h, c);
+}
 
 void dormir() {
   Serial.println("Sur pile : la carte s'endort.");
@@ -236,19 +255,6 @@ void dormir() {
   if (digitalRead(PMU_IRQ) == HIGH) esp_sleep_enable_ext0_wakeup((gpio_num_t)PMU_IRQ, 0);
   esp_sleep_enable_timer_wakeup((uint64_t)COUP_D_OEIL_S * 1000000ULL);
   esp_deep_sleep_start();
-}
-
-void eteindreModemEtDormir(uint32_t prochainDansS) {
-  prochainEnvoi = maintenantS() + prochainDansS;
-  Serial1.print("AT+CPOWD=1\r\n");
-  attendre("POWER DOWN", 5000);
-  delay(2000);
-  dormir();
-}
-
-// Echec sur pile. Pile faible : on ne reessaie plus avant le retour des barres.
-void noterEchec() {
-  if (pileRepos > 0 && pileRepos < PILE_FAIBLE_MV) faibleAnnoncee = true;
 }
 
 bool envoyer(const String &corps) {
@@ -302,68 +308,20 @@ bool envoyer(const String &corps) {
   return ok;
 }
 
-void setup() {
-  bool reveil = esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_UNDEFINED;
-  Serial.begin(115200);
-  if (!reveil) delay(2500);
-  Serial.println();
-  Serial.println("=== PTM - test de la carte ===");
 
-  if (!PMU.begin(Wire, AXP2101_SLAVE_ADDRESS, PMU_SDA, PMU_SCL)) {
-    Serial.println("ERREUR : gestion d'alimentation introuvable.");
-    if (reveil) {  // modem encore coupe : on redort 10 min plutot que de tourner en rond
-      esp_sleep_enable_timer_wakeup((uint64_t)COUP_D_OEIL_S * 1000000ULL);
-      esp_deep_sleep_start();
-    }
-  } else {
-    pmuOk = true;
-    pinMode(PMU_IRQ, INPUT_PULLUP);
-    // Reveil par le retour du courant : laisser le chargeur se stabiliser avant de le lire.
-    if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0) delay(1000);
-    bool barres = PMU.isVbusIn();
-    if (barres) {
-      faibleAnnoncee = false;
-    } else if (reveil && maintenantS() < prochainEnvoi) {
-      dormir();  // simple coup d'oeil : toujours sur pile, rien a envoyer
-    }
-    // Redemarrage anormal sur pile (tension qui chute quand le modem emet, blocage) :
-    // attendre 1 h au lieu de recommencer tout de suite et de vider la pile.
-    esp_reset_reason_t rr = esp_reset_reason();
-    if (!barres && (rr == ESP_RST_BROWNOUT || rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
-                    rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT)) {
-      if (rr == ESP_RST_BROWNOUT) faibleAnnoncee = true;  // sans effet si la pile au repos est a 3300 mV ou plus
-      prochainEnvoi = maintenantS() + REESSAI_S;
-      dormir();
-    }
-    PMU.disableTSPinMeasure();
-    PMU.enableBattDetection();
-    PMU.enableBattVoltageMeasure();
-    delay(300);
-    pileRepos = PMU.isBatteryConnect() ? PMU.getBattVoltage() : 0;
-    // Pile faible deja annoncee, ou redemarrage force par une pile trop basse : ne pas rallumer le modem.
-    if (!barres && pileRepos > 0 && pileRepos < PILE_FAIBLE_MV && (faibleAnnoncee || !reveil)) {
-      prochainEnvoi = maintenantS() + ENVOI_PILE_S;
-      dormir();
-    }
+void eteindreModem() {
+  Serial1.print("AT+CPOWD=1\r\n");
+  attendre("POWER DOWN", 5000);
+  delay(2000);
+}
+
+bool demarrerModem() {
+  if (pmuOk) {
     PMU.setDC3Voltage(3000);   // alimentation du modem
     PMU.enableDC3();
     PMU.setBLDO1Voltage(3300); // convertisseur de niveau ESP32 <-> modem (ne jamais couper)
     PMU.enableBLDO1();
-    // Pile 18650 (facultative) : recharge à 4,2 V, 500 mA, mesure de sa tension.
-    PMU.setChargeTargetVoltage(XPOWERS_AXP2101_CHG_VOL_4V2);
-    PMU.setChargerConstantCurr(XPOWERS_AXP2101_CHG_CUR_500MA);
-    PMU.enableVbusVoltageMeasure();
-    Serial.println("Alimentation : OK");
   }
-
-  WireSHT.begin(SHT_SDA, SHT_SCL, 100000);
-  float t, h;
-  shtPresent = lireSHT40(t, h);
-  Serial.println(shtPresent ? "Capteur SHT40 : trouve" : "Capteur SHT40 : pas branche (normal pour l'instant)");
-  Serial.println(lireAHT20(t, h) ? "Capteur de la piece AHT20 : trouve" : "Capteur de la piece AHT20 : pas branche (facultatif)");
-
-  pinMode(MODEM_PWR, OUTPUT);
-  Serial1.begin(115200, SERIAL_8N1, MODEM_RXD, MODEM_TXD);
   Serial.println("Demarrage du modem...");
   // Comme les exemples LilyGO : on reessaie jusqu'a ~60 s, avec une impulsion
   // sur PWRKEY toutes les 10 tentatives (le modem met 5 a 10 s a demarrer).
@@ -377,29 +335,18 @@ void setup() {
     }
   }
   if (!ok) {
-    if (pmuOk && !PMU.isVbusIn()) {  // sur pile : on dort et on reessaie plus tard
-      noterEchec();
-      prochainEnvoi = maintenantS() + REESSAI_S;
-      dormir();
-    }
-    Serial.println("ERREUR : le modem ne repond pas. Debranche la carte 10 s, puis rebranche.");
-    delay(10000);
-    ESP.restart();
+    Serial.println("ERREUR : le modem ne repond pas.");
+    return false;
   }
   Serial.println("Modem : OK");
   at("ATE0");
-
   String cpin = at("AT+CPIN?");
-  if (cpin.indexOf("READY") >= 0) {
-    Serial.println("SIM : presente et lisible");
-  } else {
-    Serial.println("SIM : ABSENTE ou illisible (" + cpin + "). Debranche, verifie la carte SIM, rebranche.");
-  }
+  if (cpin.indexOf("READY") >= 0) Serial.println("SIM : presente et lisible");
+  else Serial.println("SIM : ABSENTE ou illisible (" + cpin + "). Debranche, verifie la carte SIM, rebranche.");
   iccid = at("AT+CCID");
   iccid.replace("+CCID:", "");
   iccid.trim();
   Serial.println("Numero de la SIM (ICCID) : " + iccid);
-
   at("AT+CFUN=0", 5000);
   at("AT+CNMP=38");   // LTE seulement
   at("AT+CMNB=1");    // LTE-M (Cat-M)
@@ -409,73 +356,137 @@ void setup() {
   at("AT+COPS=0", 5000);  // choix automatique de l'operateur
   Serial.println("Point d'acces : " + String(APN));
   Serial.println("Recherche du reseau LTE-M (peut prendre 1 a 3 minutes)...");
+  return true;
+}
+
+// Un message : l'etat actuel, puis autant de lectures gardees que la limite de 1024 caracteres permet.
+// « lectures » : age en secondes, humidite x10 (-1 = pas lue), temperature x10, barres ; separees par « ; ».
+String composer(int &nb) {
+  uint32_t t = maintenantS();
+  bool barres = barresAllumees();
+  String csq = at("AT+CSQ");
+  int p = csq.indexOf(':'), c = csq.indexOf(',');
+  int rssi = (p >= 0 && c > p) ? csq.substring(p + 1, c).toInt() : 99;
+  String corps = "{\"iccid\":\"" + iccid + "\",\"version\":\"" + String(VERSION) + "\",\"uptime_s\":" + String(t);
+  if (rssi != 99) corps += ",\"signal_dbm\":" + String(-113 + 2 * rssi);
+  corps += ",\"barres\":" + String(barres ? 1 : 0);
+  corps += ",\"barres_off_s\":" + String(barres ? 0 : t - mem.barresVues);
+  // Avec une pile, le silence normal dure jusqu'a 24 h. Sans pile, la carte s'eteint avec les barres.
+  if (pileRepos > 0) corps += ",\"bilan_h\":" + String(BILAN_MAX_S / HEURE_S) + ",\"pile_mv\":" + String(pileRepos);
+  float th, hh;
+  if (lireSHT40(th, hh)) corps += ",\"humidite\":" + String(hh, 1) + ",\"temperature\":" + String(th, 1);
+  float tp, hp;
+  if (lireAHT20(tp, hp)) corps += ",\"piece_humidite\":" + String(hp, 1) + ",\"piece_temperature\":" + String(tp, 1);
+  corps += ",\"lectures\":\"";
+  nb = 0;
+  while (nb < mem.n) {
+    const Lecture &l = mem.l[nb];
+    String un = String(nb ? ";" : "") + String(t - l.t) + "," + String(l.h10) + "," + String(l.c10) + "," + String(l.barres);
+    if (corps.length() + un.length() > 1000) break;
+    corps += un;
+    nb++;
+  }
+  corps += "\"}";
+  return corps;
+}
+
+// Allume le modem, envoie tout ce qui est en memoire, eteint le modem.
+void session() {
+  bool surPile = !barresAllumees();
+  if (surPile && pileRepos > 0 && pileRepos < PILE_FAIBLE_MV) mem.faibleTentee = 1;
+  // Note l'echec d'avance : si la carte redemarre pendant l'envoi, elle attendra au lieu de boucler.
+  noterEchecEnvoi(mem, maintenantS(), !surPile);
+  bool reussi = false;
+  if (demarrerModem()) {
+    uint32_t debut = millis(), limite = surPile ? SESSION_PILE_MS : SESSION_BARRES_MS;
+    int essais = 0;
+    while (!reussi && essais < 3 && millis() - debut < limite) {
+      observer();
+      String cereg = at("AT+CEREG?");
+      Serial.println("Signal  : " + signal(at("AT+CSQ")) + "   Reseau : " + etatReseau(cereg));
+      if (!(cereg.endsWith(",1") || cereg.endsWith(",5"))) {
+        delay(3000);
+        continue;
+      }
+      String cops = at("AT+COPS?", 3000);
+      if (cops.indexOf('"') >= 0) Serial.println("Operateur : " + cops);
+      essais++;
+      // Plusieurs messages de suite s'il y a beaucoup de lectures.
+      for (int lot = 0; lot < 8; lot++) {
+        int nb = 0;
+        bool barres = barresAllumees();
+        if (!envoyer(composer(nb))) break;
+        retirerLectures(mem, nb);
+        noterSucces(mem, maintenantS(), barres);
+        reussi = true;
+        if (mem.n == 0) break;
+      }
+    }
+  }
+  if (!reussi) noterEchecEnvoi(mem, maintenantS(), barresAllumees());
+  eteindreModem();
+  Serial.println(reussi ? "Bilan envoye, modem eteint." : "Envoi impossible : nouvel essai plus tard, rien n'est perdu.");
+}
+
+bool pileFaible() { return pileRepos > 0 && pileRepos < PILE_FAIBLE_MV; }
+
+void setup() {
+  esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+  bool reveil = cause != ESP_SLEEP_WAKEUP_UNDEFINED;
+  Serial.begin(115200);
+  if (!reveil) delay(2500);
+  Serial.println();
+  Serial.println("=== PTM - surveillance PLS, " + String(VERSION) + " ===");
+
+  esp_reset_reason_t rr = esp_reset_reason();
+  if (rr == ESP_RST_POWERON) mem.magie = 0;  // memoire vive au hasard apres une coupure totale
+  memoirePrete(mem, maintenantS());
+
+  WireSHT.begin(SHT_SDA, SHT_SCL, 100000);
+  pinMode(MODEM_PWR, OUTPUT);
+  Serial1.begin(115200, SERIAL_8N1, MODEM_RXD, MODEM_TXD);
+
+  if (!PMU.begin(Wire, AXP2101_SLAVE_ADDRESS, PMU_SDA, PMU_SCL)) {
+    Serial.println("ERREUR : gestion d'alimentation introuvable.");
+    if (reveil) {  // modem encore coupe : on redort 10 min plutot que de tourner en rond
+      esp_sleep_enable_timer_wakeup((uint64_t)COUP_D_OEIL_S * 1000000ULL);
+      esp_deep_sleep_start();
+    }
+    return;
+  }
+  pmuOk = true;
+  pinMode(PMU_IRQ, INPUT_PULLUP);
+  // Reveil par le retour du courant : laisser le chargeur se stabiliser avant de le lire.
+  if (cause == ESP_SLEEP_WAKEUP_EXT0) delay(1000);
+  bool barres = PMU.isVbusIn();
+  observer();
+  // Redemarrage anormal sur pile (tension qui chute quand le modem emet, blocage) :
+  // attendre au lieu de recommencer tout de suite et de vider la pile.
+  if (!barres && (rr == ESP_RST_BROWNOUT || rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
+                  rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT))
+    noterEchecEnvoi(mem, maintenantS(), false);
+  // Simple coup d'oeil : toujours sur pile, rien a envoyer. Pile supposee bonne ; verifiee plus bas.
+  if (!barres && !envoiDu(mem, maintenantS(), false, false)) dormir();
+
+  PMU.disableTSPinMeasure();
+  PMU.enableBattDetection();
+  PMU.enableBattVoltageMeasure();
+  PMU.enableVbusVoltageMeasure();
+  // Pile 18650 : recharge a 4,2 V, 500 mA.
+  PMU.setChargeTargetVoltage(XPOWERS_AXP2101_CHG_VOL_4V2);
+  PMU.setChargerConstantCurr(XPOWERS_AXP2101_CHG_CUR_500MA);
+  delay(300);
+  Serial.println("Alimentation : OK");
 }
 
 void loop() {
-  static uint32_t dernier = 0;
-  if (millis() - dernier < 10000) return;
-  dernier = millis();
-
-  Serial.println("------------------------------");
-  Serial.println("SIM     : " + at("AT+CPIN?"));
-  Serial.println("Radio   : " + at("AT+CFUN?") + "  (1 = allumee)");
-  Serial.println("Signal  : " + signal(at("AT+CSQ")));
-  String cereg = at("AT+CEREG?");
-  Serial.println("Reseau  : " + etatReseau(cereg));
-  String cops = at("AT+COPS?", 3000);
-  if (cops.indexOf('"') >= 0) Serial.println("Operateur : " + cops);
-
-  // Envoi : des que le reseau est trouve, puis toutes les 15 minutes tant que le courant est la.
-  static uint32_t dernierEnvoi = 0;
-  static bool dejaEnvoye = false;
-  bool inscrit = cereg.endsWith(",1") || cereg.endsWith(",5");
-  // Source du courant : prise des barres (VBUS) ou pile. Au changement, on envoie tout de suite :
-  // le passage pile -> barres marque une reprise de la déshumidification.
-  bool barres = PMU.isVbusIn();
-  static int barresPrec = -1;
-  static bool barresJamais = true;  // pas encore vu les barres allumees depuis ce reveil
-  if (barresPrec != -1 && (int)barres != barresPrec) dejaEnvoye = false;
-  barresPrec = barres;
-  static uint32_t debutPile = 0;
-  if (barres) debutPile = 0;
-  else if (debutPile == 0) debutPile = esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_UNDEFINED && barresJamais ? 1 : millis();
-  if (barres) barresJamais = false;
-  bool tempsEcoule = pmuOk && !barres && millis() - debutPile > EVEIL_MAX_MS;
-  if (inscrit && !tempsEcoule && (!dejaEnvoye || millis() - dernierEnvoi > 15UL * 60UL * 1000UL)) {
-    dernierEnvoi = millis();
-    String csq = at("AT+CSQ");
-    int p = csq.indexOf(':'), c = csq.indexOf(',');
-    int rssi = (p >= 0 && c > p) ? csq.substring(p + 1, c).toInt() : 99;
-    String corps = "{\"iccid\":\"" + iccid + "\",\"version\":\"" + String(VERSION) + "\",\"uptime_s\":" + String(maintenantS());
-    if (rssi != 99) corps += ",\"signal_dbm\":" + String(-113 + 2 * rssi);
-    corps += ",\"barres\":" + String(barres ? 1 : 0);
-    if (PMU.isBatteryConnect()) corps += ",\"pile_mv\":" + String(PMU.getBattVoltage());
-    float th, hh;
-    if (lireSHT40(th, hh)) corps += ",\"humidite\":" + String(hh, 1) + ",\"temperature\":" + String(th, 1);
-    float tp, hp;
-    if (lireAHT20(tp, hp)) corps += ",\"piece_humidite\":" + String(hp, 1) + ",\"piece_temperature\":" + String(tp, 1);
-    corps += "}";
-    if (envoyer(corps)) dejaEnvoye = true;
+  observer();
+  bool barres = barresAllumees();
+  pileRepos = lirePile();
+  if (envoiDu(mem, maintenantS(), barres, pileFaible())) {
+    session();
+  } else if (!barres) {
+    dormir();
   }
-
-  // Sur pile : des que le message est parti (ou apres 5 min sans succes), on dort.
-  if (pmuOk && !PMU.isVbusIn()) {
-    // dejaEnvoye ne compte que si ce message disait deja « sur pile » (barres == false).
-    if (!barres && dejaEnvoye) {
-      if (pileRepos > 0 && PMU.getBattVoltage() < PILE_FAIBLE_MV) faibleAnnoncee = true;
-      eteindreModemEtDormir(ENVOI_PILE_S);
-    } else if (!barres && millis() - debutPile > EVEIL_MAX_MS) {
-      noterEchec();
-      eteindreModemEtDormir(REESSAI_S);
-    }
-  }
-
-  float t, h;
-  if (shtPresent || lireSHT40(t, h)) {
-    if (lireSHT40(t, h)) {
-      shtPresent = true;
-      Serial.printf("Humidite : %.1f %%   Temperature : %.1f C\n", h, t);
-    }
-  }
-  if (lireAHT20(t, h)) Serial.printf("Piece : %.1f C   Humidite : %.1f %%\n", t, h);
+  delay(barresAllumees() ? 5000 : 100);
 }

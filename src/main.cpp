@@ -2,10 +2,13 @@
 // 1) allume le modem, 2) lit la SIM, 3) cherche le reseau LTE-M,
 // 4) lit le capteur SHT40 s'il est branche (SDA=IO21, SCL=IO47).
 // 5) lit le capteur AHT20 de la piece s'il est branche (memes fils que le SHT40).
+// 6) sur pile (barres eteintes), dort entre les messages pour economiser la pile.
 // Rien n'est ecrit dans la memoire de la carte.
 
 #include <Arduino.h>
 #include <Wire.h>
+#include <time.h>
+#include "driver/rtc_io.h"
 #define XPOWERS_CHIP_AXP2101
 #include "XPowersLib.h"
 
@@ -15,6 +18,7 @@
 #define MODEM_PWR 41
 #define MODEM_RXD 4
 #define MODEM_TXD 5
+#define PMU_IRQ 6  // passe a 0 quand le courant des barres revient
 
 // Capteur SHT40 (fils soudes)
 #define SHT_SDA 21
@@ -178,7 +182,68 @@ String cmd(const String &c, const char *cle, uint32_t timeoutMs) {
 // Envoi d'un message a Ivo (HTTPS, avec SNI pour Render)
 const char *HOTE = "assistant-gazelle-v5-api.onrender.com";
 const char *CHEMIN = "/api/surveillance/message";
-const char *VERSION = "pilote-5";
+const char *VERSION = "pilote-6";
+
+// --- Economie de la pile -------------------------------------------------------
+// Barres allumees : rien ne change, un message aux 15 min et la pile se recharge.
+// Barres eteintes : un message, puis la carte dort, modem coupe. Elle se reveille
+//   - des que le courant des barres revient (signal de la puce d'alimentation) ;
+//   - aux 10 min, une fraction de seconde, pour verifier ce courant elle-meme ;
+//   - aux 4 h pour envoyer un message (l'alerte de silence est a 8 h).
+const uint32_t ENVOI_PILE_S = 4UL * 3600UL;
+const uint32_t REESSAI_S = 3600UL;             // envoi rate sur pile : on reessaie 1 h plus tard
+const uint32_t COUP_D_OEIL_S = 600UL;
+const uint32_t EVEIL_MAX_MS = 5UL * 60UL * 1000UL;  // sans reseau, on ne reste pas eveille plus longtemps
+const uint16_t PILE_FAIBLE_MV = 3300;          // sous ce seuil : un dernier message, puis plus rien
+
+// Gardes pendant le sommeil, effaces a la mise sous tension.
+RTC_DATA_ATTR uint32_t prochainEnvoi = 0;
+RTC_DATA_ATTR bool faibleAnnoncee = false;
+bool pmuOk = false;
+uint16_t pileRepos = 0;  // tension lue avant d'allumer le modem (0 = pas de pile)
+
+// Secondes depuis la mise sous tension, sommeil compris.
+uint32_t maintenantS() { return (uint32_t)time(nullptr); }
+
+void dormir() {
+  Serial.println("Sur pile : la carte s'endort.");
+  Serial.flush();
+  PMU.disableIRQ(XPOWERS_AXP2101_ALL_IRQ);
+  PMU.enableIRQ(XPOWERS_AXP2101_VBUS_INSERT_IRQ);
+  PMU.clearIrqStatus();
+  // Le courant est revenu entre-temps : on repart normalement au lieu de dormir.
+  if (PMU.isVbusIn()) ESP.restart();
+  // Circuits inutilises (exemple officiel LilyGO). DC1 (carte et capteur) et BLDO1 restent allumes.
+  PMU.disableDC3();
+  PMU.disableDC2();
+  PMU.disableDC4();
+  PMU.disableDC5();
+  PMU.disableALDO1();
+  PMU.disableALDO2();
+  PMU.disableALDO3();
+  PMU.disableALDO4();
+  PMU.disableBLDO2();
+  PMU.disableCPUSLDO();
+  PMU.disableDLDO1();
+  PMU.disableDLDO2();
+  PMU.disableBattVoltageMeasure();
+  PMU.disableVbusVoltageMeasure();
+  rtc_gpio_pullup_en((gpio_num_t)PMU_IRQ);
+  rtc_gpio_pulldown_dis((gpio_num_t)PMU_IRQ);
+  delay(5);
+  // Signal deja a 0 : il reveillerait la carte sans arret. On se fie alors a la minuterie seule.
+  if (digitalRead(PMU_IRQ) == HIGH) esp_sleep_enable_ext0_wakeup((gpio_num_t)PMU_IRQ, 0);
+  esp_sleep_enable_timer_wakeup((uint64_t)COUP_D_OEIL_S * 1000000ULL);
+  esp_deep_sleep_start();
+}
+
+void eteindreModemEtDormir(uint32_t prochainDansS) {
+  prochainEnvoi = maintenantS() + prochainDansS;
+  Serial1.print("AT+CPOWD=1\r\n");
+  attendre("POWER DOWN", 5000);
+  delay(2000);
+  dormir();
+}
 
 bool envoyer(const String &corps) {
   Serial.println(">>> Envoi du message a Ivo...");
@@ -232,15 +297,35 @@ bool envoyer(const String &corps) {
 }
 
 void setup() {
+  bool reveil = esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_UNDEFINED;
   Serial.begin(115200);
-  delay(2500);
+  if (!reveil) delay(2500);
   Serial.println();
   Serial.println("=== PTM - test de la carte ===");
 
   if (!PMU.begin(Wire, AXP2101_SLAVE_ADDRESS, PMU_SDA, PMU_SCL)) {
     Serial.println("ERREUR : gestion d'alimentation introuvable.");
   } else {
+    pmuOk = true;
+    pinMode(PMU_IRQ, INPUT_PULLUP);
+    // Reveil par le retour du courant : laisser le chargeur se stabiliser avant de le lire.
+    if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0) delay(1000);
+    bool barres = PMU.isVbusIn();
+    if (barres) {
+      faibleAnnoncee = false;
+    } else if (reveil && maintenantS() < prochainEnvoi) {
+      dormir();  // simple coup d'oeil : toujours sur pile, rien a envoyer
+    }
     PMU.disableTSPinMeasure();
+    PMU.enableBattDetection();
+    PMU.enableBattVoltageMeasure();
+    delay(300);
+    pileRepos = PMU.isBatteryConnect() ? PMU.getBattVoltage() : 0;
+    // Pile faible deja annoncee, ou redemarrage force par une pile trop basse : ne pas rallumer le modem.
+    if (!barres && pileRepos > 0 && pileRepos < PILE_FAIBLE_MV && (faibleAnnoncee || !reveil)) {
+      prochainEnvoi = maintenantS() + ENVOI_PILE_S;
+      dormir();
+    }
     PMU.setDC3Voltage(3000);   // alimentation du modem
     PMU.enableDC3();
     PMU.setBLDO1Voltage(3300); // convertisseur de niveau ESP32 <-> modem (ne jamais couper)
@@ -248,8 +333,6 @@ void setup() {
     // Pile 18650 (facultative) : recharge à 4,2 V, 500 mA, mesure de sa tension.
     PMU.setChargeTargetVoltage(XPOWERS_AXP2101_CHG_VOL_4V2);
     PMU.setChargerConstantCurr(XPOWERS_AXP2101_CHG_CUR_500MA);
-    PMU.enableBattDetection();
-    PMU.enableBattVoltageMeasure();
     PMU.enableVbusVoltageMeasure();
     Serial.println("Alimentation : OK");
   }
@@ -275,6 +358,10 @@ void setup() {
     }
   }
   if (!ok) {
+    if (pmuOk && !PMU.isVbusIn()) {  // sur pile : on dort et on reessaie plus tard
+      prochainEnvoi = maintenantS() + REESSAI_S;
+      dormir();
+    }
     Serial.println("ERREUR : le modem ne repond pas. Debranche la carte 10 s, puis rebranche.");
     delay(10000);
     ESP.restart();
@@ -333,7 +420,7 @@ void loop() {
     String csq = at("AT+CSQ");
     int p = csq.indexOf(':'), c = csq.indexOf(',');
     int rssi = (p >= 0 && c > p) ? csq.substring(p + 1, c).toInt() : 99;
-    String corps = "{\"iccid\":\"" + iccid + "\",\"version\":\"" + String(VERSION) + "\",\"uptime_s\":" + String(millis() / 1000);
+    String corps = "{\"iccid\":\"" + iccid + "\",\"version\":\"" + String(VERSION) + "\",\"uptime_s\":" + String(maintenantS());
     if (rssi != 99) corps += ",\"signal_dbm\":" + String(-113 + 2 * rssi);
     corps += ",\"barres\":" + String(barres ? 1 : 0);
     if (PMU.isBatteryConnect()) corps += ",\"pile_mv\":" + String(PMU.getBattVoltage());
@@ -343,6 +430,21 @@ void loop() {
     if (lireAHT20(tp, hp)) corps += ",\"piece_humidite\":" + String(hp, 1) + ",\"piece_temperature\":" + String(tp, 1);
     corps += "}";
     if (envoyer(corps)) dejaEnvoye = true;
+  }
+
+  // Sur pile : des que le message est parti (ou apres 5 min sans succes), on dort.
+  static uint32_t debutPile = 0;
+  if (pmuOk && !PMU.isVbusIn()) {
+    if (debutPile == 0) debutPile = millis();
+    // dejaEnvoye ne compte que si ce message disait deja « sur pile » (barres == false).
+    if (!barres && dejaEnvoye) {
+      if (pileRepos > 0 && PMU.getBattVoltage() < PILE_FAIBLE_MV) faibleAnnoncee = true;
+      eteindreModemEtDormir(ENVOI_PILE_S);
+    } else if (millis() - debutPile > EVEIL_MAX_MS) {
+      eteindreModemEtDormir(REESSAI_S);
+    }
+  } else {
+    debutPile = 0;
   }
 
   float t, h;

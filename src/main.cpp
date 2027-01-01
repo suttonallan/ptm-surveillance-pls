@@ -202,8 +202,8 @@ const char *VERSION = "pilote-7";
 // Les regles (quand lire, quand envoyer) sont dans memoire.h.
 // Barres allumees : la carte reste eveillee, modem eteint entre les bilans.
 // Barres eteintes : la carte dort. Elle se reveille des que le courant des barres revient,
-// et aux 10 min, une fraction de seconde, pour verifier ce courant elle-meme.
-const uint32_t COUP_D_OEIL_S = 600UL;
+// et aux 15 min, une fraction de seconde, pour verifier ce courant elle-meme.
+const uint32_t COUP_D_OEIL_S = LECTURE_S;
 const uint32_t SESSION_PILE_MS = 4UL * 60UL * 1000UL;     // recherche du reseau, sur pile
 const uint32_t SESSION_BARRES_MS = 15UL * 60UL * 1000UL;  // recherche du reseau, sur les barres
 const uint16_t PILE_FAIBLE_MV = 3300;  // sous ce seuil : un dernier message, puis plus de radio
@@ -230,17 +230,17 @@ bool lirePiano(float &tC, float &hr) { return lireSHT40(tC, hr) || lireAHT20(tC,
 bool lireSonde(int broche, float &c) {
   // Sans sonde, la broche flotte : elle garde la charge qu'on vient de lui donner. Avec la sonde,
   // les deux lectures sont presque egales. (La lecture analogique coupe elle-meme le tirage interne.)
-  analogReadMilliVolts(BAC_ADC);
-  pinMode(BAC_ADC, INPUT_PULLDOWN);
+  analogReadMilliVolts(broche);
+  pinMode(broche, INPUT_PULLDOWN);
   delay(5);
-  int bas = analogReadMilliVolts(BAC_ADC);
-  pinMode(BAC_ADC, INPUT_PULLUP);
+  int bas = analogReadMilliVolts(broche);
+  pinMode(broche, INPUT_PULLUP);
   delay(5);
-  int haut = analogReadMilliVolts(BAC_ADC);
+  int haut = analogReadMilliVolts(broche);
   if (abs(haut - bas) > 300) return false;
   delay(5);
   uint32_t mv = 0;
-  for (int i = 0; i < 16; i++) mv += analogReadMilliVolts(BAC_ADC);
+  for (int i = 0; i < 16; i++) mv += analogReadMilliVolts(broche);
   return temperatureBac(mv / 16.0f, c);
 }
 
@@ -523,8 +523,8 @@ void setup() {
     pmuOk = PMU.begin(Wire, AXP2101_SLAVE_ADDRESS, PMU_SDA, PMU_SCL);
     if (!pmuOk) delay(200);
   }
-  if (!pmuOk) {  // on redort 10 min plutot que de rester eveille et de vider la pile
-    Serial.println("ERREUR : gestion d'alimentation introuvable. Nouvel essai dans 10 min.");
+  if (!pmuOk) {  // on redort 15 min plutot que de rester eveille et de vider la pile
+    Serial.println("ERREUR : gestion d'alimentation introuvable. Nouvel essai dans 15 min.");
     if (!reveil) delay(60000);  // laisse le temps de reinstaller le programme par USB
     esp_sleep_enable_timer_wakeup((uint64_t)COUP_D_OEIL_S * 1000000ULL);
     esp_deep_sleep_start();

@@ -63,6 +63,7 @@ int main() {
   // echecs sur pile, puis barres de retour : 30 min au plus
   noterSucces(m, 200, true); lectureDue(m, 300, false); m.offSignale = 1; noterEchecEnvoi(m, 300, false); noterEchecEnvoi(m, 300, false);
   lectureDue(m, 400, true); assert(envoiDu(m, 400 + 1800, true, false));
+  float q; assert(temperatureBac(1650, q) && fabsf(q - 25) < .1f); assert(temperatureBac(2640, q) && q > 55 && q < 65); assert(!temperatureBac(5, q) && !temperatureBac(3290, q));
   // memoire au hasard : effacee
   memset(&m, 0xA5, sizeof m); memoirePrete(m, 7); assert(m.n == 0 && m.magie == MAGIE);
   puts("TOUT EST BON");

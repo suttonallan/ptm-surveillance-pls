@@ -3,23 +3,36 @@
 #pragma once
 #include <stdint.h>
 #include <string.h>
+#include <math.h>
 
 // Le piano peut passer 24 h sans systeme. Il suffit donc de savoir, en un jour :
 //   1. un bilan par jour, de preference pendant que les barres sont allumees (pile epargnee) ;
-//   2. un message des que les barres sont eteintes depuis 24 h de suite (eau ou branchement) ;
+//   2. un message des que les barres sont eteintes depuis 24 h de suite. Ce n'est pas forcement
+//      une panne : dans une piece tres chauffee, le bac humidifie sans arret et les barres peuvent
+//      rester eteintes des jours. Ivo juge d'apres l'humidite et la chauffe du bac ;
 //   3. un message quand elles reviennent apres ce signalement.
+// Tension lue -> temperature de la chauffe du bac. false si la valeur n'a pas de sens.
+inline bool temperatureBac(float mv, float &c, float r = 10000.0f, float r25 = 10000.0f, float b = 3977.0f) {
+  if (mv < 100 || mv > 3200) return false;
+  float ntc = r * (3300.0f - mv) / mv;
+  c = 1.0f / (1.0f / 298.15f + logf(ntc / r25) / b) - 273.15f;
+  return c > -20 && c < 95;
+}
+
 const uint32_t HEURE_S = 3600UL;
 const uint32_t BILAN_BARRES_S = 20UL * HEURE_S;   // barres allumees : bilan des 20 h
 const uint32_t BILAN_MAX_S = 24UL * HEURE_S;      // sinon, au plus tard a 24 h
 const uint32_t BARRES_OFF_S = 24UL * HEURE_S;     // barres eteintes trop longtemps
 const uint32_t LECTURE_S = HEURE_S;               // une lecture par heure, plus une a chaque bascule
+const int16_t PAS_LU = -9999;
 const int MAX_LECTURES = 200;
-const uint32_t MAGIE = 0x50544D39UL;  // a changer chaque fois que la structure Memoire change
+const uint32_t MAGIE = 0x50544D3AUL;  // a changer chaque fois que la structure Memoire change
 
 struct Lecture {
   uint32_t t;      // secondes depuis la mise sous tension
   int16_t h10;     // humidite x 10, -1 = pas lue
   int16_t c10;     // temperature x 10
+  int16_t b10;     // chauffe du bac x 10, PAS_LU si la sonde est absente
   uint8_t barres;  // 1 = allumees, 0 = sur pile
 };
 
@@ -73,12 +86,12 @@ inline bool lectureDue(Memoire &m, uint32_t t, bool barres) {
   return due;
 }
 
-inline void ajouterLecture(Memoire &m, uint32_t t, int16_t h10, int16_t c10, bool barres) {
+inline void ajouterLecture(Memoire &m, uint32_t t, int16_t h10, int16_t c10, bool barres, int16_t b10 = PAS_LU) {
   if (m.n >= MAX_LECTURES) {  // pleine : on perd la plus ancienne
     memmove(&m.l[0], &m.l[1], sizeof(Lecture) * (MAX_LECTURES - 1));
     m.n = MAX_LECTURES - 1;
   }
-  m.l[m.n++] = {t, h10, c10, (uint8_t)(barres ? 1 : 0)};
+  m.l[m.n++] = {t, h10, c10, b10, (uint8_t)(barres ? 1 : 0)};
 }
 
 inline void retirerLectures(Memoire &m, int k) {

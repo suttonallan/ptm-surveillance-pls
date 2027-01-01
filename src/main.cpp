@@ -31,6 +31,11 @@
 // Capteur AHT20 de la piece (facultatif) : memes broches que le SHT40, adresse differente
 #define AHT_ADDR 0x38
 
+// Sonde collee sur la chauffe du bac (facultative) : thermistance 10 k entre le 3,3 V (DC1) et IO10,
+// resistance de 10 k entre IO10 et la masse. Tiede = le bac humidifie. Froide, barres eteintes
+// = plus rien ne travaille (debranche, bac vide ou chauffe en panne).
+#define BAC_ADC 10  // pas IO1 ni IO2 : tirees vers le haut par 2 k (camera), voir le schema LilyGO
+
 // Point d'acces Telnyx
 const char *APN = "data00.telnyx";  // APN officiel Telnyx (developers.telnyx.com)
 
@@ -213,6 +218,18 @@ uint16_t lirePile() {
   return PMU.getBattVoltage();
 }
 
+bool lireBac(float &c) {
+  pinMode(BAC_ADC, INPUT_PULLDOWN);  // rien de branche : la broche tombe a 0
+  analogSetPinAttenuation(BAC_ADC, ADC_11db);
+  delay(5);
+  if (analogReadMilliVolts(BAC_ADC) < 150) return false;
+  pinMode(BAC_ADC, INPUT);
+  delay(5);
+  uint32_t mv = 0;
+  for (int i = 0; i < 16; i++) mv += analogReadMilliVolts(BAC_ADC);
+  return temperatureBac(mv / 16.0f, c);
+}
+
 // Note l'etat des barres et prend une lecture s'il le faut.
 void observer() {
   uint32_t t = maintenantS();
@@ -220,7 +237,11 @@ void observer() {
   if (!lectureDue(mem, t, barres)) return;
   float c = 0, h = 0;
   bool lu = lireSHT40(c, h);
-  ajouterLecture(mem, t, lu ? (int16_t)lroundf(h * 10) : -1, lu ? (int16_t)lroundf(c * 10) : 0, barres);
+  float bac = 0;
+  bool luBac = lireBac(bac);
+  ajouterLecture(mem, t, lu ? (int16_t)lroundf(h * 10) : -1, lu ? (int16_t)lroundf(c * 10) : 0, barres,
+                 luBac ? (int16_t)lroundf(bac * 10) : PAS_LU);
+  if (luBac) Serial.printf("Chauffe du bac : %.1f C\n", bac);
   Serial.printf("Lecture %u : barres %s, humidite %.1f %%, temperature %.1f C\n",
                 mem.n, barres ? "allumees" : "eteintes", h, c);
 }
@@ -371,7 +392,8 @@ bool demarrerModem() {
 }
 
 // Un message : l'etat actuel, puis autant de lectures gardees que la limite de 1024 caracteres permet.
-// « lectures » : age en secondes, humidite x10 (-1 = pas lue), temperature x10, barres ; separees par « ; ».
+// « lectures » : age en secondes, humidite x10 (-1 = pas lue), temperature x10, barres,
+// chauffe du bac x10 (absente si pas de sonde) ; separees par « ; ».
 String composer(int &nb) {
   uint32_t t = maintenantS();
   bool barres = barresAllumees();
@@ -388,11 +410,13 @@ String composer(int &nb) {
   if (lireSHT40(th, hh)) corps += ",\"humidite\":" + String(hh, 1) + ",\"temperature\":" + String(th, 1);
   float tp, hp;
   if (lireAHT20(tp, hp)) corps += ",\"piece_humidite\":" + String(hp, 1) + ",\"piece_temperature\":" + String(tp, 1);
+  float bac;
+  if (lireBac(bac)) corps += ",\"bac_temperature\":" + String(bac, 1);
   corps += ",\"lectures\":\"";
   nb = 0;
   while (nb < mem.n) {
     const Lecture &l = mem.l[nb];
-    String un = String(nb ? ";" : "") + String(t - l.t) + "," + String(l.h10) + "," + String(l.c10) + "," + String(l.barres);
+    String un = String(nb ? ";" : "") + String(t - l.t) + "," + String(l.h10) + "," + String(l.c10) + "," + String(l.barres) + (l.b10 == PAS_LU ? String("") : "," + String(l.b10));
     if (corps.length() + un.length() > 1000) break;
     corps += un;
     nb++;

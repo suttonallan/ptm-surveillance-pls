@@ -331,6 +331,7 @@ void setup() {
     esp_reset_reason_t rr = esp_reset_reason();
     if (!barres && (rr == ESP_RST_BROWNOUT || rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
                     rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT)) {
+      if (rr == ESP_RST_BROWNOUT) faibleAnnoncee = true;  // sans effet si la pile au repos est a 3300 mV ou plus
       prochainEnvoi = maintenantS() + REESSAI_S;
       dormir();
     }

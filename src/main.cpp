@@ -288,6 +288,26 @@ void observer() {
   if (l.ph10 != PAS_LU) Serial.printf("  piece          : %.1f %% %.1f C\n", l.ph10 / 10.0, l.pc10 / 10.0);
 }
 
+// Sur l'etabli : tous les capteurs en direct, aux 5 s, tant que la carte a du courant.
+// Rien n'est garde en memoire ni envoye.
+void afficherDirect() {
+  static uint32_t dernier = 0;
+  if (!barresAllumees() || (dernier && millis() - dernier < 5000)) return;
+  dernier = millis();
+  float a, b;
+  String l = "EN DIRECT | piano : ";
+  l += lirePiano(a, b) ? String(b, 1) + " % " + String(a, 1) + " C" : String("absent");
+  l += " | bac : ";
+  l += lireSonde(BAC_ADC, a) ? String(a, 1) + " C" : String("absente");
+  l += " | barre : ";
+  l += lireSonde(BARRE_ADC, a) ? String(a, 1) + " C" : String("absente");
+  l += " | piece : ";
+  l += lirePiece(a, b) ? String(b, 1) + " % " + String(a, 1) + " C" : String("absent");
+  uint16_t mv = lirePile();
+  l += " | pile : " + (mv ? String(mv) + " mV" : String("absente"));
+  Serial.println(l);
+}
+
 void dormir() {
   Serial.println("Sur pile : la carte s'endort.");
   Serial.flush();
@@ -485,6 +505,7 @@ void session() {
     int essais = 0;
     while (!reussi && essais < 3 && millis() - debut < limite) {
       observer();
+      afficherDirect();
       String cereg = at("AT+CEREG?");
       Serial.println("Signal  : " + signal(at("AT+CSQ")) + "   Reseau : " + etatReseau(cereg));
       if (!(cereg.endsWith(",1") || cereg.endsWith(",5"))) {
@@ -553,7 +574,10 @@ void setup() {
   // Coupure totale puis demarrage sur pile : peut-etre une pile a bout. On attend 1 h.
   if (!barres && rr == ESP_RST_POWERON) noterEchecEnvoi(mem, maintenantS(), false);
   // Programme reinstalle par USB : un message tout de suite, pour confirmer.
-  if (barres && (rr == ESP_RST_UNKNOWN || rr == ESP_RST_EXT)) { mem.dejaEnvoye = 0; mem.essaiApres = 0; }
+  // (pas apres un blocage ou une chute de tension : la carte tournerait en rond)
+  bool anormal = rr == ESP_RST_BROWNOUT || rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
+  if (barres && !reveil && !anormal && rr != ESP_RST_SW) { mem.dejaEnvoye = 0; mem.essaiApres = 0; }
+  Serial.printf("Cause du demarrage : %d, lectures en memoire : %u\n", (int)rr, mem.n);
   // Simple coup d'oeil : toujours sur pile, rien a envoyer. Pile supposee bonne ; verifiee plus bas.
   if (!barres && !envoiDu(mem, maintenantS(), false, false)) dormir();
 
@@ -577,5 +601,6 @@ void loop() {
   } else if (!barres) {
     dormir();
   }
-  delay(barresAllumees() ? 5000 : 100);
+  afficherDirect();
+  delay(barresAllumees() ? 1000 : 100);
 }

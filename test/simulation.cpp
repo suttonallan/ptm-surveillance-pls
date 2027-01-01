@@ -12,7 +12,7 @@ static std::vector<Env> sim(double heures, std::function<bool(double)> bar, std:
   for (uint32_t t = 0; t < heures * 3600; t += 60) {
     double h = t / 3600.0; bool b = bar(h);
     memoirePrete(m, t);
-    if (lectureDue(m, t, b)) ajouterLecture(m, t, 420, 230, b);
+    if (lectureDue(m, t, b)) ajouterLecture(m, {t, 420, 230, PAS_LU, PAS_LU, PAS_LU, 0, (uint8_t)b});
     if (m.n > mx) mx = m.n;
     if (envoiDu(m, t, b, faible(h))) {
       k++; if (!b && faible(h)) m.faibleTentee = 1;
@@ -51,7 +51,7 @@ int main() {
   auto g = sim(40, [](double h) { return h < 2; }, [](double h) { return h < 23.9 || h > 24.5; }, non, &k); montre("bilan de 24 h rate une fois", g, k);
   assert(g[1].h < 25.1);
   // horloge qui recule : lectures gardees, heure recalee
-  Memoire m; m.magie = 0; memoirePrete(m, 5000); lectureDue(m, 5000, true); ajouterLecture(m, 5000, 1, 1, true); m.dejaEnvoye = 1;
+  Memoire m; m.magie = 0; memoirePrete(m, 5000); lectureDue(m, 5000, true); ajouterLecture(m, {5000, 1, 1, 0, 0, 0, 0, 1}); m.dejaEnvoye = 1;
   memoirePrete(m, 10); assert(m.n == 1 && m.dejaEnvoye && 10 + m.decalage == 5000);
   memoirePrete(m, 20); assert(20 + m.decalage == 5010);
   // pile effondree pendant un envoi : plus de radio avant le retour des barres

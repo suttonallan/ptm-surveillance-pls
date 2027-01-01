@@ -23,16 +23,19 @@ const uint32_t HEURE_S = 3600UL;
 const uint32_t BILAN_BARRES_S = 20UL * HEURE_S;   // barres allumees : bilan des 20 h
 const uint32_t BILAN_MAX_S = 24UL * HEURE_S;      // sinon, au plus tard a 24 h
 const uint32_t BARRES_OFF_S = 24UL * HEURE_S;     // barres eteintes trop longtemps
-const uint32_t LECTURE_S = HEURE_S;               // une lecture par heure, plus une a chaque bascule
+const uint32_t LECTURE_S = 900UL;                 // version d'etude : aux 15 min, plus une a chaque bascule
 const int16_t PAS_LU = -9999;
-const int MAX_LECTURES = 200;
-const uint32_t MAGIE = 0x50544D3AUL;  // a changer chaque fois que la structure Memoire change
+const int MAX_LECTURES = 300;
+const uint32_t MAGIE = 0x50544D3BUL;  // a changer chaque fois que la structure Memoire change
 
 struct Lecture {
   uint32_t t;      // secondes depuis la mise sous tension
   int16_t h10;     // humidite x 10, -1 = pas lue
   int16_t c10;     // temperature x 10
   int16_t b10;     // chauffe du bac x 10, PAS_LU si la sonde est absente
+  int16_t r10;     // barre de deshumidification x 10, PAS_LU si la sonde est absente
+  int16_t ph10;    // humidite de la piece x 10, PAS_LU si le capteur est absent
+  int16_t pc10;    // temperature de la piece x 10
   uint8_t barres;  // 1 = allumees, 0 = sur pile
 };
 
@@ -86,12 +89,12 @@ inline bool lectureDue(Memoire &m, uint32_t t, bool barres) {
   return due;
 }
 
-inline void ajouterLecture(Memoire &m, uint32_t t, int16_t h10, int16_t c10, bool barres, int16_t b10 = PAS_LU) {
+inline void ajouterLecture(Memoire &m, const Lecture &l) {
   if (m.n >= MAX_LECTURES) {  // pleine : on perd la plus ancienne
     memmove(&m.l[0], &m.l[1], sizeof(Lecture) * (MAX_LECTURES - 1));
     m.n = MAX_LECTURES - 1;
   }
-  m.l[m.n++] = {t, h10, c10, b10, (uint8_t)(barres ? 1 : 0)};
+  m.l[m.n++] = l;
 }
 
 inline void retirerLectures(Memoire &m, int k) {

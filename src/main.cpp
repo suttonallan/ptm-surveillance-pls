@@ -35,7 +35,12 @@
 // Sonde collee sur la chauffe du bac (facultative) : thermistance 10 k entre le 3,3 V (DC1) et IO10,
 // resistance de 10 k entre IO10 et la masse. Tiede = le bac humidifie. Froide, barres eteintes
 // = plus rien ne travaille (debranche, bac vide ou chauffe en panne).
+#define BARRE_ADC 9  // version d'etude : meme montage, sonde sur une barre de deshumidification
 #define BAC_ADC 10  // pas IO1 ni IO2 : tirees vers le haut par 2 k (camera), voir le schema LilyGO
+
+// Version d'etude : AHT20 de la piece sur ses propres fils (meme adresse que celui du piano)
+#define PIECE_SDA 13
+#define PIECE_SCL 14
 
 // Point d'acces Telnyx
 const char *APN = "data00.telnyx";  // APN officiel Telnyx (developers.telnyx.com)
@@ -222,7 +227,7 @@ uint16_t lirePile() {
 // Capteur dans le piano : le SHT40, ou l'AHT20 s'il est seul sur la carte.
 bool lirePiano(float &tC, float &hr) { return lireSHT40(tC, hr) || lireAHT20(tC, hr); }
 
-bool lireBac(float &c) {
+bool lireSonde(int broche, float &c) {
   // Sans sonde, la broche flotte : elle garde la charge qu'on vient de lui donner. Avec la sonde,
   // les deux lectures sont presque egales. (La lecture analogique coupe elle-meme le tirage interne.)
   analogReadMilliVolts(BAC_ADC);
@@ -239,20 +244,38 @@ bool lireBac(float &c) {
   return temperatureBac(mv / 16.0f, c);
 }
 
+int16_t x10(float v) { return (int16_t)lroundf(v * 10); }
+
+// AHT20 de la piece : sur ses propres fils, sinon a cote d'un SHT40 (carte d'Allan).
+bool lirePiece(float &tC, float &hr) {
+  WireSHT.end();
+  WireSHT.begin(PIECE_SDA, PIECE_SCL, 100000);
+  bool ok = lireAHT20(tC, hr);
+  WireSHT.end();
+  WireSHT.begin(SHT_SDA, SHT_SCL, 100000);
+  if (ok) return true;
+  float a, b;
+  return lireSHT40(a, b) && lireAHT20(tC, hr);
+}
+
 // Note l'etat des barres et prend une lecture s'il le faut.
 void observer() {
   uint32_t t = maintenantS();
   bool barres = barresAllumees();
   if (!lectureDue(mem, t, barres)) return;
   float c = 0, h = 0;
-  bool lu = lirePiano(c, h);
-  float bac = 0;
-  bool luBac = lireBac(bac);
-  ajouterLecture(mem, t, lu ? (int16_t)lroundf(h * 10) : -1, lu ? (int16_t)lroundf(c * 10) : 0, barres,
-                 luBac ? (int16_t)lroundf(bac * 10) : PAS_LU);
-  if (luBac) Serial.printf("Chauffe du bac : %.1f C\n", bac);
-  Serial.printf("Lecture %u : barres %s, humidite %.1f %%, temperature %.1f C\n",
-                mem.n, barres ? "allumees" : "eteintes", h, c);
+  Lecture l = {t, -1, 0, PAS_LU, PAS_LU, PAS_LU, 0, (uint8_t)(barres ? 1 : 0)};
+  if (lirePiano(c, h)) { l.h10 = x10(h); l.c10 = x10(c); }
+  float s;
+  if (lireSonde(BAC_ADC, s)) l.b10 = x10(s);
+  if (lireSonde(BARRE_ADC, s)) l.r10 = x10(s);
+  float tp, hp;
+  if (lirePiece(tp, hp)) { l.ph10 = x10(hp); l.pc10 = x10(tp); }
+  ajouterLecture(mem, l);
+  Serial.printf("Lecture %u : barres %s, piano %.1f %% %.1f C\n", mem.n, barres ? "allumees" : "eteintes", l.h10 / 10.0, l.c10 / 10.0);
+  if (l.b10 != PAS_LU) Serial.printf("  sonde du bac   : %.1f C\n", l.b10 / 10.0);
+  if (l.r10 != PAS_LU) Serial.printf("  sonde de barre : %.1f C\n", l.r10 / 10.0);
+  if (l.ph10 != PAS_LU) Serial.printf("  piece          : %.1f %% %.1f C\n", l.ph10 / 10.0, l.pc10 / 10.0);
 }
 
 void dormir() {
@@ -400,9 +423,11 @@ bool demarrerModem() {
   return true;
 }
 
+uint32_t debutSession = 0;
+
 // Un message : l'etat actuel, puis autant de lectures gardees que la limite de 1024 caracteres permet.
 // « lectures » : age en secondes, humidite x10 (-1 = pas lue), temperature x10, barres,
-// chauffe du bac x10 (absente si pas de sonde) ; separees par « ; ».
+// puis, s'ils existent : bac x10, barre x10, humidite et temperature de la piece x10 ; separees par « ; ».
 String composer(int &nb) {
   uint32_t t = maintenantS();
   bool barres = barresAllumees();
@@ -415,18 +440,20 @@ String composer(int &nb) {
   corps += ",\"barres_off_s\":" + String(barres ? 0 : t - mem.barresVues);
   // Avec une pile, le silence normal dure jusqu'a 24 h. Sans pile, la carte s'eteint avec les barres.
   if (pileRepos > 0) corps += ",\"bilan_h\":" + String(BILAN_MAX_S / HEURE_S) + ",\"pile_mv\":" + String(pileRepos);
-  float th, hh;
-  bool sht = lireSHT40(th, hh);
-  if (sht || lireAHT20(th, hh)) corps += ",\"humidite\":" + String(hh, 1) + ",\"temperature\":" + String(th, 1);
-  float tp, hp;
-  if (sht && lireAHT20(tp, hp)) corps += ",\"piece_humidite\":" + String(hp, 1) + ",\"piece_temperature\":" + String(tp, 1);
-  float bac;
-  if (lireBac(bac)) corps += ",\"bac_temperature\":" + String(bac, 1);
+  float a, b;
+  if (lirePiano(a, b)) corps += ",\"humidite\":" + String(b, 1) + ",\"temperature\":" + String(a, 1);
+  if (lirePiece(a, b)) corps += ",\"piece_humidite\":" + String(b, 1) + ",\"piece_temperature\":" + String(a, 1);
+  if (lireSonde(BAC_ADC, a)) corps += ",\"bac_temperature\":" + String(a, 1);
+  if (lireSonde(BARRE_ADC, a)) corps += ",\"barre_temperature\":" + String(a, 1);
+  // Duree de la recherche du reseau et essais rates : pour choisir le modem et la pile de la beta.
+  corps += ",\"recherche_s\":" + String((millis() - debutSession) / 1000) + ",\"echecs\":" + String(mem.echecs > 0 ? mem.echecs - 1 : 0);
   corps += ",\"lectures\":\"";
   nb = 0;
   while (nb < mem.n) {
     const Lecture &l = mem.l[nb];
-    String un = String(nb ? ";" : "") + String(t - l.t) + "," + String(l.h10) + "," + String(l.c10) + "," + String(l.barres) + (l.b10 == PAS_LU ? String("") : "," + String(l.b10));
+    String un = String(nb ? ";" : "") + String(t - l.t) + "," + String(l.h10) + "," + String(l.c10) + "," + String(l.barres);
+    for (int16_t v : {l.b10, l.r10, l.ph10, l.ph10 == PAS_LU ? PAS_LU : l.pc10}) un += "," + (v == PAS_LU ? String("") : String(v));
+    while (un.endsWith(",")) un.remove(un.length() - 1);  // capteurs absents : rien a envoyer
     if (corps.length() + un.length() > 1000) break;
     corps += un;
     nb++;
@@ -438,6 +465,7 @@ String composer(int &nb) {
 // Allume le modem, envoie tout ce qui est en memoire, eteint le modem.
 void session() {
   bool surPile = !barresAllumees();
+  debutSession = millis();
   if (surPile && pileRepos > 0 && pileRepos < PILE_FAIBLE_MV) mem.faibleTentee = 1;
   // Note l'echec d'avance : si la carte redemarre pendant l'envoi, elle attendra au lieu de boucler.
   noterEchecEnvoi(mem, maintenantS(), !surPile);
@@ -457,7 +485,7 @@ void session() {
       if (cops.indexOf('"') >= 0) Serial.println("Operateur : " + cops);
       essais++;
       // Plusieurs messages de suite s'il y a beaucoup de lectures.
-      for (int lot = 0; lot < 8; lot++) {
+      for (int lot = 0; lot < 16; lot++) {
         int nb = 0;
         bool barres = barresAllumees();
         if (!envoyer(composer(nb))) break;

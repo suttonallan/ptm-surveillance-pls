@@ -224,8 +224,20 @@ uint16_t lirePile() {
   return PMU.getBattVoltage();
 }
 
-// Capteur dans le piano : le SHT40, ou l'AHT20 s'il est seul sur la carte.
-bool lirePiano(float &tC, float &hr) { return lireSHT40(tC, hr) || lireAHT20(tC, hr); }
+// Capteur dans le piano : le SHT40, ou l'AHT20 si aucun SHT40 n'a jamais repondu sur cette carte.
+bool lirePiano(float &tC, float &hr) {
+  if (lireSHT40(tC, hr)) { mem.shtVu = 1; return true; }
+  return !mem.shtVu && lireAHT20(tC, hr);
+}
+
+// Change de paire de fils. WireSHT.end() ne detache pas les anciennes broches : sans ces
+// pinMode, les deux capteurs repondraient en meme temps.
+void busCapteurs(int sda, int scl, int vieuxSda, int vieuxScl) {
+  WireSHT.end();
+  pinMode(vieuxSda, INPUT_PULLUP);
+  pinMode(vieuxScl, INPUT_PULLUP);
+  WireSHT.begin(sda, scl, 100000);
+}
 
 bool lireSonde(int broche, float &c) {
   // Sans sonde, la broche flotte : elle garde la charge qu'on vient de lui donner. Avec la sonde,
@@ -248,11 +260,9 @@ int16_t x10(float v) { return (int16_t)lroundf(v * 10); }
 
 // AHT20 de la piece : sur ses propres fils, sinon a cote d'un SHT40 (carte d'Allan).
 bool lirePiece(float &tC, float &hr) {
-  WireSHT.end();
-  WireSHT.begin(PIECE_SDA, PIECE_SCL, 100000);
+  busCapteurs(PIECE_SDA, PIECE_SCL, SHT_SDA, SHT_SCL);
   bool ok = lireAHT20(tC, hr);
-  WireSHT.end();
-  WireSHT.begin(SHT_SDA, SHT_SCL, 100000);
+  busCapteurs(SHT_SDA, SHT_SCL, PIECE_SDA, PIECE_SCL);
   if (ok) return true;
   float a, b;
   return lireSHT40(a, b) && lireAHT20(tC, hr);

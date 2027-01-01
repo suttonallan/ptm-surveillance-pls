@@ -26,7 +26,7 @@ const uint32_t BARRES_OFF_S = 24UL * HEURE_S;     // barres eteintes trop longte
 const uint32_t LECTURE_S = 900UL;                 // version d'etude : aux 15 min, plus une a chaque bascule
 const int16_t PAS_LU = -9999;
 const int MAX_LECTURES = 300;
-const uint32_t MAGIE = 0x50544D3BUL;  // a changer chaque fois que la structure Memoire change
+const uint32_t MAGIE = 0x50544D3CUL;  // a changer chaque fois que la structure Memoire change
 
 struct Lecture {
   uint32_t t;      // secondes depuis la mise sous tension
@@ -52,6 +52,7 @@ struct Memoire {
   uint8_t offSignale;      // « barres eteintes depuis 24 h » deja envoye
   uint8_t faibleTentee;    // dernier message de pile faible deja tente
   uint8_t effondree;       // la pile a flanche pendant un envoi : plus de radio avant les barres
+  uint8_t shtVu;           // un SHT40 a deja repondu : ne jamais prendre l'AHT20 de la piece pour lui
   uint16_t n;
   Lecture l[MAX_LECTURES];
 };

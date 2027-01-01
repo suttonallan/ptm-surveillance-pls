@@ -28,7 +28,8 @@
 #define SHT_SCL 47
 #define SHT_ADDR 0x44
 
-// Capteur AHT20 de la piece (facultatif) : memes broches que le SHT40, adresse differente
+// Capteur AHT20 : memes broches que le SHT40, adresse differente. Avec un SHT40, il mesure la piece ;
+// seul, il sert de capteur dans le piano (cartes de l'ecole)
 #define AHT_ADDR 0x38
 
 // Sonde collee sur la chauffe du bac (facultative) : thermistance 10 k entre le 3,3 V (DC1) et IO10,
@@ -218,6 +219,9 @@ uint16_t lirePile() {
   return PMU.getBattVoltage();
 }
 
+// Capteur dans le piano : le SHT40, ou l'AHT20 s'il est seul sur la carte.
+bool lirePiano(float &tC, float &hr) { return lireSHT40(tC, hr) || lireAHT20(tC, hr); }
+
 bool lireBac(float &c) {
   // Sans sonde, la broche flotte : elle garde la charge qu'on vient de lui donner. Avec la sonde,
   // les deux lectures sont presque egales. (La lecture analogique coupe elle-meme le tirage interne.)
@@ -241,7 +245,7 @@ void observer() {
   bool barres = barresAllumees();
   if (!lectureDue(mem, t, barres)) return;
   float c = 0, h = 0;
-  bool lu = lireSHT40(c, h);
+  bool lu = lirePiano(c, h);
   float bac = 0;
   bool luBac = lireBac(bac);
   ajouterLecture(mem, t, lu ? (int16_t)lroundf(h * 10) : -1, lu ? (int16_t)lroundf(c * 10) : 0, barres,
@@ -412,9 +416,10 @@ String composer(int &nb) {
   // Avec une pile, le silence normal dure jusqu'a 24 h. Sans pile, la carte s'eteint avec les barres.
   if (pileRepos > 0) corps += ",\"bilan_h\":" + String(BILAN_MAX_S / HEURE_S) + ",\"pile_mv\":" + String(pileRepos);
   float th, hh;
-  if (lireSHT40(th, hh)) corps += ",\"humidite\":" + String(hh, 1) + ",\"temperature\":" + String(th, 1);
+  bool sht = lireSHT40(th, hh);
+  if (sht || lireAHT20(th, hh)) corps += ",\"humidite\":" + String(hh, 1) + ",\"temperature\":" + String(th, 1);
   float tp, hp;
-  if (lireAHT20(tp, hp)) corps += ",\"piece_humidite\":" + String(hp, 1) + ",\"piece_temperature\":" + String(tp, 1);
+  if (sht && lireAHT20(tp, hp)) corps += ",\"piece_humidite\":" + String(hp, 1) + ",\"piece_temperature\":" + String(tp, 1);
   float bac;
   if (lireBac(bac)) corps += ",\"bac_temperature\":" + String(bac, 1);
   corps += ",\"lectures\":\"";

@@ -9,6 +9,7 @@
 #include <Wire.h>
 #include <time.h>
 #include "driver/rtc_io.h"
+#include "esp_system.h"
 #define XPOWERS_CHIP_AXP2101
 #include "XPowersLib.h"
 
@@ -193,7 +194,7 @@ const char *VERSION = "pilote-6";
 const uint32_t ENVOI_PILE_S = 4UL * 3600UL;
 const uint32_t REESSAI_S = 3600UL;             // envoi rate sur pile : on reessaie 1 h plus tard
 const uint32_t COUP_D_OEIL_S = 600UL;
-const uint32_t EVEIL_MAX_MS = 5UL * 60UL * 1000UL;  // sans reseau, on ne reste pas eveille plus longtemps
+const uint32_t EVEIL_MAX_MS = 5UL * 60UL * 1000UL;  // sur pile : aucun nouvel essai d'envoi apres 5 min d'eveil
 const uint16_t PILE_FAIBLE_MV = 3300;          // sous ce seuil : un dernier message, puis plus rien
 
 // Gardes pendant le sommeil, effaces a la mise sous tension.
@@ -243,6 +244,11 @@ void eteindreModemEtDormir(uint32_t prochainDansS) {
   attendre("POWER DOWN", 5000);
   delay(2000);
   dormir();
+}
+
+// Echec sur pile. Pile faible : on ne reessaie plus avant le retour des barres.
+void noterEchec() {
+  if (pileRepos > 0 && pileRepos < PILE_FAIBLE_MV) faibleAnnoncee = true;
 }
 
 bool envoyer(const String &corps) {
@@ -305,6 +311,10 @@ void setup() {
 
   if (!PMU.begin(Wire, AXP2101_SLAVE_ADDRESS, PMU_SDA, PMU_SCL)) {
     Serial.println("ERREUR : gestion d'alimentation introuvable.");
+    if (reveil) {  // modem encore coupe : on redort 10 min plutot que de tourner en rond
+      esp_sleep_enable_timer_wakeup((uint64_t)COUP_D_OEIL_S * 1000000ULL);
+      esp_deep_sleep_start();
+    }
   } else {
     pmuOk = true;
     pinMode(PMU_IRQ, INPUT_PULLUP);
@@ -315,6 +325,14 @@ void setup() {
       faibleAnnoncee = false;
     } else if (reveil && maintenantS() < prochainEnvoi) {
       dormir();  // simple coup d'oeil : toujours sur pile, rien a envoyer
+    }
+    // Redemarrage anormal sur pile (tension qui chute quand le modem emet, blocage) :
+    // attendre 1 h au lieu de recommencer tout de suite et de vider la pile.
+    esp_reset_reason_t rr = esp_reset_reason();
+    if (!barres && (rr == ESP_RST_BROWNOUT || rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
+                    rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT)) {
+      prochainEnvoi = maintenantS() + REESSAI_S;
+      dormir();
     }
     PMU.disableTSPinMeasure();
     PMU.enableBattDetection();
@@ -359,6 +377,7 @@ void setup() {
   }
   if (!ok) {
     if (pmuOk && !PMU.isVbusIn()) {  // sur pile : on dort et on reessaie plus tard
+      noterEchec();
       prochainEnvoi = maintenantS() + REESSAI_S;
       dormir();
     }
@@ -413,9 +432,15 @@ void loop() {
   // le passage pile -> barres marque une reprise de la déshumidification.
   bool barres = PMU.isVbusIn();
   static int barresPrec = -1;
+  static bool barresJamais = true;  // pas encore vu les barres allumees depuis ce reveil
   if (barresPrec != -1 && (int)barres != barresPrec) dejaEnvoye = false;
   barresPrec = barres;
-  if (inscrit && (!dejaEnvoye || millis() - dernierEnvoi > 15UL * 60UL * 1000UL)) {
+  static uint32_t debutPile = 0;
+  if (barres) debutPile = 0;
+  else if (debutPile == 0) debutPile = esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_UNDEFINED && barresJamais ? 1 : millis();
+  if (barres) barresJamais = false;
+  bool tempsEcoule = pmuOk && !barres && millis() - debutPile > EVEIL_MAX_MS;
+  if (inscrit && !tempsEcoule && (!dejaEnvoye || millis() - dernierEnvoi > 15UL * 60UL * 1000UL)) {
     dernierEnvoi = millis();
     String csq = at("AT+CSQ");
     int p = csq.indexOf(':'), c = csq.indexOf(',');
@@ -433,18 +458,15 @@ void loop() {
   }
 
   // Sur pile : des que le message est parti (ou apres 5 min sans succes), on dort.
-  static uint32_t debutPile = 0;
   if (pmuOk && !PMU.isVbusIn()) {
-    if (debutPile == 0) debutPile = millis();
     // dejaEnvoye ne compte que si ce message disait deja « sur pile » (barres == false).
     if (!barres && dejaEnvoye) {
       if (pileRepos > 0 && PMU.getBattVoltage() < PILE_FAIBLE_MV) faibleAnnoncee = true;
       eteindreModemEtDormir(ENVOI_PILE_S);
-    } else if (millis() - debutPile > EVEIL_MAX_MS) {
+    } else if (!barres && millis() - debutPile > EVEIL_MAX_MS) {
+      noterEchec();
       eteindreModemEtDormir(REESSAI_S);
     }
-  } else {
-    debutPile = 0;
   }
 
   float t, h;

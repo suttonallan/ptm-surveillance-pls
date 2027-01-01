@@ -203,7 +203,7 @@ bool pmuOk = false;
 uint16_t pileRepos = 0;  // tension lue modem eteint (0 = pas de pile)
 
 // Secondes depuis la mise sous tension, sommeil compris.
-uint32_t maintenantS() { return (uint32_t)time(nullptr); }
+uint32_t maintenantS() { return (uint32_t)time(nullptr) + mem.decalage; }
 
 // Sans puce d'alimentation lisible, on suppose le courant present : la carte ne dort pas.
 bool barresAllumees() { return !pmuOk || PMU.isVbusIn(); }
@@ -293,6 +293,7 @@ bool envoyer(const String &corps) {
     cmd("AT+SHDISC", "OK", 2000);
     return false;
   }
+  if (r.indexOf('\n', i) < 0) r += attendre("\n", 3000);  // ligne arrivee en deux morceaux
   String ligne = r.substring(i);
   ligne.trim();
   Serial.println("Reponse du serveur : " + ligne);
@@ -313,6 +314,7 @@ void eteindreModem() {
   Serial1.print("AT+CPOWD=1\r\n");
   attendre("POWER DOWN", 5000);
   delay(2000);
+  if (pmuOk) PMU.disableDC3();  // courant coupe : un modem fige repart a neuf
 }
 
 bool demarrerModem() {
@@ -341,11 +343,19 @@ bool demarrerModem() {
   Serial.println("Modem : OK");
   at("ATE0");
   String cpin = at("AT+CPIN?");
+  for (int i = 0; i < 10 && cpin.indexOf("READY") < 0; i++) {  // la SIM met parfois quelques secondes
+    delay(1000);
+    cpin = at("AT+CPIN?");
+  }
   if (cpin.indexOf("READY") >= 0) Serial.println("SIM : presente et lisible");
   else Serial.println("SIM : ABSENTE ou illisible (" + cpin + "). Debranche, verifie la carte SIM, rebranche.");
-  iccid = at("AT+CCID");
-  iccid.replace("+CCID:", "");
-  iccid.trim();
+  for (int i = 0; i < 5; i++) {
+    String lu = at("AT+CCID");
+    lu.replace("+CCID:", "");
+    lu.trim();
+    if (lu.length() >= 18 && lu.indexOf("ERROR") < 0) { iccid = lu; break; }
+    delay(1000);
+  }
   Serial.println("Numero de la SIM (ICCID) : " + iccid);
   at("AT+CFUN=0", 5000);
   at("AT+CNMP=38");   // LTE seulement
@@ -423,7 +433,7 @@ void session() {
       }
     }
   }
-  if (!reussi) noterEchecEnvoi(mem, maintenantS(), barresAllumees());
+  if (!reussi) reporterEssai(mem, maintenantS(), barresAllumees());
   eteindreModem();
   Serial.println(reussi ? "Bilan envoye, modem eteint." : "Envoi impossible : nouvel essai plus tard, rien n'est perdu.");
 }
@@ -440,21 +450,22 @@ void setup() {
 
   esp_reset_reason_t rr = esp_reset_reason();
   if (rr == ESP_RST_POWERON) mem.magie = 0;  // memoire vive au hasard apres une coupure totale
-  memoirePrete(mem, maintenantS());
+  memoirePrete(mem, (uint32_t)time(nullptr));
 
   WireSHT.begin(SHT_SDA, SHT_SCL, 100000);
   pinMode(MODEM_PWR, OUTPUT);
   Serial1.begin(115200, SERIAL_8N1, MODEM_RXD, MODEM_TXD);
 
-  if (!PMU.begin(Wire, AXP2101_SLAVE_ADDRESS, PMU_SDA, PMU_SCL)) {
-    Serial.println("ERREUR : gestion d'alimentation introuvable.");
-    if (reveil) {  // modem encore coupe : on redort 10 min plutot que de tourner en rond
-      esp_sleep_enable_timer_wakeup((uint64_t)COUP_D_OEIL_S * 1000000ULL);
-      esp_deep_sleep_start();
-    }
-    return;
+  for (int i = 0; i < 5 && !pmuOk; i++) {
+    pmuOk = PMU.begin(Wire, AXP2101_SLAVE_ADDRESS, PMU_SDA, PMU_SCL);
+    if (!pmuOk) delay(200);
   }
-  pmuOk = true;
+  if (!pmuOk) {  // on redort 10 min plutot que de rester eveille et de vider la pile
+    Serial.println("ERREUR : gestion d'alimentation introuvable. Nouvel essai dans 10 min.");
+    if (!reveil) delay(60000);  // laisse le temps de reinstaller le programme par USB
+    esp_sleep_enable_timer_wakeup((uint64_t)COUP_D_OEIL_S * 1000000ULL);
+    esp_deep_sleep_start();
+  }
   pinMode(PMU_IRQ, INPUT_PULLUP);
   // Reveil par le retour du courant : laisser le chargeur se stabiliser avant de le lire.
   if (cause == ESP_SLEEP_WAKEUP_EXT0) delay(1000);
@@ -465,6 +476,11 @@ void setup() {
   if (!barres && (rr == ESP_RST_BROWNOUT || rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
                   rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT))
     noterEchecEnvoi(mem, maintenantS(), false);
+  if (!barres && rr == ESP_RST_BROWNOUT) mem.effondree = 1;
+  // Coupure totale puis demarrage sur pile : peut-etre une pile a bout. On attend 1 h.
+  if (!barres && rr == ESP_RST_POWERON) noterEchecEnvoi(mem, maintenantS(), false);
+  // Programme reinstalle par USB : un message tout de suite, pour confirmer.
+  if (barres && (rr == ESP_RST_UNKNOWN || rr == ESP_RST_EXT)) { mem.dejaEnvoye = 0; mem.essaiApres = 0; }
   // Simple coup d'oeil : toujours sur pile, rien a envoyer. Pile supposee bonne ; verifiee plus bas.
   if (!barres && !envoiDu(mem, maintenantS(), false, false)) dormir();
 

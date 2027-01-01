@@ -17,7 +17,7 @@ static std::vector<Env> sim(double heures, std::function<bool(double)> bar, std:
     if (envoiDu(m, t, b, faible(h))) {
       k++; if (!b && faible(h)) m.faibleTentee = 1;
       if (reseau(h)) { e.push_back({h, b, (t - m.barresVues) / 3600.0, m.n}); retirerLectures(m, m.n); noterSucces(m, t, b); }
-      else noterEchecEnvoi(m, t, b);
+      else { noterEchecEnvoi(m, t, b); reporterEssai(m, t, b); }  // comme session()
     }
   }
   if (essais) *essais = k; if (maxN) *maxN = mx;
@@ -47,7 +47,17 @@ int main() {
   assert(k < 28 && mx >= 95); 
   auto f = sim(300, [](double h) { return h < 2; }, oui, [](double h) { return h > 100; }, &k); montre("pile faible a 100 h", f, k);
   int apres = 0; for (auto &x : f) if (x.h > 100) apres++; assert(apres == 1);
-  // horloge repartie a zero : on recommence proprement
-  Memoire m; m.magie = 0; memoirePrete(m, 5000); lectureDue(m, 5000, true); m.n = 3; memoirePrete(m, 10); assert(m.n == 0 && !m.dejaEnvoye);
+  // un seul bilan rate sur pile : nouvel essai 1 h plus tard, sous les 26 h du serveur
+  auto g = sim(40, [](double h) { return h < 2; }, [](double h) { return h < 23.9 || h > 24.5; }, non, &k); montre("bilan de 24 h rate une fois", g, k);
+  assert(g[1].h < 25.1);
+  // horloge qui recule : lectures gardees, heure recalee
+  Memoire m; m.magie = 0; memoirePrete(m, 5000); lectureDue(m, 5000, true); ajouterLecture(m, 5000, 1, 1, true); m.dejaEnvoye = 1;
+  memoirePrete(m, 10); assert(m.n == 1 && m.dejaEnvoye && 10 + m.decalage == 5000);
+  memoirePrete(m, 20); assert(20 + m.decalage == 5010);
+  // pile effondree pendant un envoi : plus de radio avant le retour des barres
+  m.effondree = 1; lectureDue(m, 200000, false); assert(!envoiDu(m, 200000, false, false));
+  lectureDue(m, 200100, true); assert(envoiDu(m, 200100, true, false));
+  // memoire au hasard : effacee
+  memset(&m, 0xA5, sizeof m); memoirePrete(m, 7); assert(m.n == 0 && m.magie == MAGIE);
   puts("TOUT EST BON");
 }

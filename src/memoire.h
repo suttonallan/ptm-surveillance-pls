@@ -14,7 +14,7 @@ const uint32_t BILAN_MAX_S = 24UL * HEURE_S;      // sinon, au plus tard a 24 h
 const uint32_t BARRES_OFF_S = 24UL * HEURE_S;     // barres eteintes trop longtemps
 const uint32_t LECTURE_S = HEURE_S;               // une lecture par heure, plus une a chaque bascule
 const int MAX_LECTURES = 200;
-const uint32_t MAGIE = 0x50544D38UL;
+const uint32_t MAGIE = 0x50544D39UL;  // a changer chaque fois que la structure Memoire change
 
 struct Lecture {
   uint32_t t;      // secondes depuis la mise sous tension
@@ -25,7 +25,8 @@ struct Lecture {
 
 struct Memoire {
   uint32_t magie;
-  uint32_t dernierVu;      // derniere heure connue (detecte une horloge repartie a zero)
+  uint32_t dernierVu;      // derniere heure connue
+  uint32_t decalage;       // ajoute a l'horloge si elle a recule pendant un redemarrage
   uint32_t dernierEnvoi;
   uint32_t essaiApres;     // pas d'essai avant cette heure
   uint32_t barresVues;     // derniere fois que les barres etaient allumees (ou demarrage)
@@ -34,13 +35,18 @@ struct Memoire {
   uint8_t barresPrec;      // 2 = inconnu
   uint8_t offSignale;      // « barres eteintes depuis 24 h » deja envoye
   uint8_t faibleTentee;    // dernier message de pile faible deja tente
+  uint8_t effondree;       // la pile a flanche pendant un envoi : plus de radio avant les barres
   uint16_t n;
   Lecture l[MAX_LECTURES];
 };
 
-// A appeler a chaque demarrage. Efface tout si la memoire ou l'horloge n'a pas survecu.
+// A appeler a chaque demarrage, avec l'heure brute de l'horloge. Efface tout si la memoire n'a
+// pas survecu. Si seule l'horloge a recule, on garde les lectures et on la recale.
 inline void memoirePrete(Memoire &m, uint32_t maintenant) {
-  if (m.magie == MAGIE && m.n <= MAX_LECTURES && maintenant >= m.dernierVu) return;
+  if (m.magie == MAGIE && m.n <= MAX_LECTURES) {
+    if (maintenant + m.decalage < m.dernierVu) m.decalage = m.dernierVu - maintenant;
+    return;
+  }
   memset(&m, 0, sizeof(m));
   m.magie = MAGIE;
   m.barresPrec = 2;
@@ -52,7 +58,7 @@ inline void memoirePrete(Memoire &m, uint32_t maintenant) {
 inline bool lectureDue(Memoire &m, uint32_t t, bool barres) {
   m.dernierVu = t;
   // barres eteintes : le compte part de la derniere fois qu'on les a vues allumees
-  if (barres) { m.barresVues = t; m.faibleTentee = 0; }
+  if (barres) { m.barresVues = t; m.faibleTentee = 0; m.effondree = 0; }
   bool due = m.n == 0 || m.barresPrec != (barres ? 1 : 0) || t - m.l[m.n - 1].t >= LECTURE_S;
   // apres un envoi, la memoire est vide mais l'etat reste connu : attendre l'heure suivante
   if (m.n == 0 && m.dejaEnvoye && m.barresPrec == (barres ? 1 : 0) && t - m.dernierEnvoi < LECTURE_S) due = false;
@@ -76,6 +82,7 @@ inline void retirerLectures(Memoire &m, int k) {
 
 inline bool envoiDu(const Memoire &m, uint32_t t, bool barres, bool pileFaible) {
   if (t < m.essaiApres) return false;
+  if (!barres && m.effondree) return false;
   if (!barres && pileFaible) return !m.faibleTentee;  // un seul dernier message, puis plus de radio
   if (!m.dejaEnvoye) return true;                     // mise sous tension
   if (barres && m.offSignale) return true;            // retour a la normale
@@ -94,7 +101,12 @@ inline void noterSucces(Memoire &m, uint32_t t, bool barres) {
 }
 
 // Panne de reseau : sur pile, 1 h puis toutes les 4 h ; sur les barres, 30 min.
+inline void reporterEssai(Memoire &m, uint32_t t, bool barres) {
+  m.essaiApres = t + (barres ? HEURE_S / 2 : (m.echecs <= 1 ? HEURE_S : 4 * HEURE_S));
+}
+
+// Une seule fois par tentative.
 inline void noterEchecEnvoi(Memoire &m, uint32_t t, bool barres) {
   if (m.echecs < 250) m.echecs++;
-  m.essaiApres = t + (barres ? HEURE_S / 2 : (m.echecs <= 1 ? HEURE_S : 4 * HEURE_S));
+  reporterEssai(m, t, barres);
 }

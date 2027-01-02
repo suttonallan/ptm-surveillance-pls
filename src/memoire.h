@@ -24,9 +24,11 @@ const uint32_t BILAN_BARRES_S = 20UL * HEURE_S;   // barres allumees : bilan des
 const uint32_t BILAN_MAX_S = 24UL * HEURE_S;      // sinon, au plus tard a 24 h
 const uint32_t BARRES_OFF_S = 24UL * HEURE_S;     // barres eteintes trop longtemps
 const uint32_t LECTURE_S = 900UL;                 // version d'etude : aux 15 min, plus une a chaque bascule
+const uint32_t TEST_PILE_S = 2700UL;              // test d'installation : 45 min apres la coupure
+const uint8_t RETOURS_TEST = 3;
 const int16_t PAS_LU = -9999;
 const int MAX_LECTURES = 300;
-const uint32_t MAGIE = 0x50544D3CUL;  // a changer chaque fois que la structure Memoire change
+const uint32_t MAGIE = 0x50544D3DUL;  // a changer chaque fois que la structure Memoire change
 
 struct Lecture {
   uint32_t t;      // secondes depuis la mise sous tension
@@ -53,6 +55,9 @@ struct Memoire {
   uint8_t faibleTentee;    // dernier message de pile faible deja tente
   uint8_t effondree;       // la pile a flanche pendant un envoi : plus de radio avant les barres
   uint8_t shtVu;           // un SHT40 a deja repondu : ne jamais prendre l'AHT20 de la piece pour lui
+  uint8_t test;            // test d'installation : retours du courant qui enverront encore un message
+  uint8_t testDu;          // le courant vient de revenir pendant le test : message a envoyer
+  uint8_t testPile;        // message de test sur pile deja envoye depuis la derniere coupure
   uint16_t n;
   Lecture l[MAX_LECTURES];
 };
@@ -81,6 +86,9 @@ inline bool lectureDue(Memoire &m, uint32_t t, bool barres) {
     else if (m.essaiApres > t + HEURE_S / 2) m.essaiApres = t + HEURE_S / 2;
     m.echecs = 0;
   }
+  // Test d'installation : la carte a quitte l'ordinateur ou le chargeur, et le courant revient.
+  if (barres && m.barresPrec == 0 && m.test > 0) m.testDu = 1;
+  if (barres) m.testPile = 0;
   // barres eteintes : le compte part de la derniere fois qu'on les a vues allumees
   if (barres) { m.barresVues = t; m.faibleTentee = 0; m.effondree = 0; }
   bool due = m.n == 0 || m.barresPrec != (barres ? 1 : 0) || t - m.l[m.n - 1].t >= LECTURE_S;
@@ -109,6 +117,8 @@ inline bool envoiDu(const Memoire &m, uint32_t t, bool barres, bool pileFaible) 
   if (!barres && m.effondree) return false;
   if (!barres && pileFaible) return !m.faibleTentee;  // un seul dernier message, puis plus de radio
   if (!m.dejaEnvoye) return true;                     // mise sous tension
+  if (barres && m.testDu) return true;                // test d'installation
+  if (!barres && m.test > 0 && !m.testPile && t - m.barresVues >= TEST_PILE_S) return true;
   if (barres && m.offSignale) return true;            // retour a la normale
   if (!barres && !m.offSignale && t - m.barresVues >= BARRES_OFF_S) return true;
   if (barres && (t - m.dernierEnvoi >= BILAN_BARRES_S || m.n >= MAX_LECTURES - 20)) return true;
@@ -122,6 +132,16 @@ inline void noterSucces(Memoire &m, uint32_t t, bool barres) {
   m.echecs = 0;
   if (barres) m.offSignale = 0;
   else if (t - m.barresVues >= BARRES_OFF_S) m.offSignale = 1;
+}
+
+// Test d'installation, automatique. Il commence quand la carte demarre a neuf (branchee a
+// l'ordinateur) et couvre les 3 coupures de courant suivantes : ordinateur -> chargeur -> piano, plus
+// une marge. Chaque fois : un message sur pile apres 45 min, un autre des que le courant revient.
+inline void commencerTest(Memoire &m) { m.test = RETOURS_TEST; m.testDu = 0; m.testPile = 0; }
+inline void noterTest(Memoire &m, bool barres) {  // apres un envoi reussi
+  if (!barres) { m.testPile = 1; return; }
+  if (m.testDu && m.test > 0) m.test--;
+  m.testDu = 0;
 }
 
 // Panne de reseau : sur pile, 1 h puis toutes les 4 h ; sur les barres, 30 min.

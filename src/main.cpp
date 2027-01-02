@@ -195,7 +195,7 @@ String cmd(const String &c, const char *cle, uint32_t timeoutMs) {
 // Envoi d'un message a Ivo (HTTPS, avec SNI pour Render)
 const char *HOTE = "assistant-gazelle-v5-api.onrender.com";
 const char *CHEMIN = "/api/surveillance/message";
-const char *VERSION = "pilote-7";
+const char *VERSION = "pilote-8";
 
 // --- Economie de la pile -------------------------------------------------------
 // Une lecture par heure et a chaque bascule, gardee en memoire ; un bilan par jour.
@@ -477,6 +477,7 @@ String composer(int &nb) {
   if (lireSonde(BARRE_ADC, a)) corps += ",\"barre_temperature\":" + String(a, 1);
   // Duree de la recherche du reseau et essais rates : pour choisir le modem et la pile de la beta.
   corps += ",\"recherche_s\":" + String((millis() - debutSession) / 1000) + ",\"echecs\":" + String(mem.echecs > 0 ? mem.echecs - 1 : 0);
+  if (mem.test > 0) corps += ",\"test\":1";
   corps += ",\"lectures\":\"";
   nb = 0;
   while (nb < mem.n) {
@@ -522,6 +523,7 @@ void session() {
         if (!envoyer(composer(nb))) break;
         retirerLectures(mem, nb);
         noterSucces(mem, maintenantS(), barres);
+        if (lot == 0) noterTest(mem, barres);
         reussi = true;
         if (mem.n == 0) break;
       }
@@ -577,6 +579,7 @@ void setup() {
   // (pas apres un blocage ou une chute de tension : la carte tournerait en rond)
   bool anormal = rr == ESP_RST_BROWNOUT || rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
   if (barres && !reveil && !anormal && rr != ESP_RST_SW) { mem.dejaEnvoye = 0; mem.essaiApres = 0; }
+  if (!reveil && !anormal && rr != ESP_RST_SW) commencerTest(mem);
   Serial.printf("Cause du demarrage : %d, lectures en memoire : %u\n", (int)rr, mem.n);
   // Simple coup d'oeil : toujours sur pile, rien a envoyer. Pile supposee bonne ; verifiee plus bas.
   if (!barres && !envoiDu(mem, maintenantS(), false, false)) dormir();

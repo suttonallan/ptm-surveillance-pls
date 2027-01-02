@@ -477,7 +477,7 @@ String composer(int &nb) {
   if (lireSonde(BARRE_ADC, a)) corps += ",\"barre_temperature\":" + String(a, 1);
   // Duree de la recherche du reseau et essais rates : pour choisir le modem et la pile de la beta.
   corps += ",\"recherche_s\":" + String((millis() - debutSession) / 1000) + ",\"echecs\":" + String(mem.echecs > 0 ? mem.echecs - 1 : 0);
-  if (mem.test > 0) corps += ",\"test\":1";
+  if (mem.test > 0) corps += ",\"test\":1,\"test_s\":" + String(t - mem.testDebut);
   corps += ",\"lectures\":\"";
   nb = 0;
   while (nb < mem.n) {
@@ -523,7 +523,7 @@ void session() {
         if (!envoyer(composer(nb))) break;
         retirerLectures(mem, nb);
         noterSucces(mem, maintenantS(), barres);
-        if (lot == 0) noterTest(mem, barres);
+        if (lot == 0) noterTest(mem, maintenantS(), barres);
         reussi = true;
         if (mem.n == 0) break;
       }
@@ -546,6 +546,7 @@ void setup() {
 
   esp_reset_reason_t rr = esp_reset_reason();
   if (rr == ESP_RST_POWERON) mem.magie = 0;  // memoire vive au hasard apres une coupure totale
+  bool neuve = mem.magie != MAGIE;  // memoire effacee : carte neuve ou programme change
   memoirePrete(mem, (uint32_t)time(nullptr));
 
   WireSHT.begin(SHT_SDA, SHT_SCL, 100000);
@@ -579,7 +580,7 @@ void setup() {
   // (pas apres un blocage ou une chute de tension : la carte tournerait en rond)
   bool anormal = rr == ESP_RST_BROWNOUT || rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
   if (barres && !reveil && !anormal && rr != ESP_RST_SW) { mem.dejaEnvoye = 0; mem.essaiApres = 0; }
-  if (!reveil && !anormal && rr != ESP_RST_SW) commencerTest(mem);
+  if (neuve || (!reveil && !anormal && rr != ESP_RST_SW)) commencerTest(mem, maintenantS());
   Serial.printf("Cause du demarrage : %d, lectures en memoire : %u\n", (int)rr, mem.n);
   // Simple coup d'oeil : toujours sur pile, rien a envoyer. Pile supposee bonne ; verifiee plus bas.
   if (!barres && !envoiDu(mem, maintenantS(), false, false)) dormir();

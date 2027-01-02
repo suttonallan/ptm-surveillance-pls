@@ -66,23 +66,30 @@ int main() {
   float q; assert(temperatureBac(1650, q) && fabsf(q - 25) < .1f); assert(temperatureBac(2640, q) && q > 55 && q < 65); assert(!temperatureBac(5, q) && !temperatureBac(3290, q));
   // test d'installation : Mac 1 h, chargeur 5 h, pile 3 h, puis barres ; ensuite un bilan par jour
   {
-    Memoire q; q.magie = 0; memoirePrete(q, 0); commencerTest(q);
+    Memoire q; q.magie = 0; memoirePrete(q, 0); commencerTest(q, 0);
     std::vector<Env> v;
     auto src = [](double h) { return h < 1 || (h > 1.05 && h < 6) || (h > 9 && ((int)(h * 60) % 40) < 15); };
     for (uint32_t t = 0; t < 72 * 3600; t += 60) {
       double h = t / 3600.0; bool b = src(h);
       if (lectureDue(q, t, b)) ajouterLecture(q, {t, 420, 230, PAS_LU, PAS_LU, PAS_LU, 0, (uint8_t)b});
-      if (envoiDu(q, t, b, false)) { v.push_back({h, b, 0, q.n}); retirerLectures(q, q.n); noterSucces(q, t, b); noterTest(q, b); }
+      if (envoiDu(q, t, b, false)) { v.push_back({h, b, 0, q.n}); retirerLectures(q, q.n); noterSucces(q, t, b); noterTest(q, t, b); }
     }
     montre("test d'installation", v, (int)v.size());
     bool pile = false, retour = false;
     for (auto &x : v) { if (!x.barres && x.h >= 6.7 && x.h < 6.9) pile = true; if (x.barres && x.h >= 9 && x.h < 9.7) retour = true; }
     assert(pile && retour && q.test == 0 && v.size() <= 9);
     // reseau absent pendant le test : nouvel essai 1 h plus tard, pas en boucle
-    q.magie = 0; memoirePrete(q, 0); commencerTest(q); lectureDue(q, 0, true); noterSucces(q, 0, true); noterTest(q, true); assert(q.test == 3);
+    q.magie = 0; memoirePrete(q, 0); commencerTest(q, 0); lectureDue(q, 0, true); noterSucces(q, 0, true); noterTest(q, 0, true); assert(q.test == 3);
     lectureDue(q, 60, false); assert(!envoiDu(q, 1800, false, false) && envoiDu(q, 2760, false, false));
     noterEchecEnvoi(q, 2760, false); assert(!envoiDu(q, 2820, false, false) && envoiDu(q, 2760 + 3600, false, false));
-    assert(!envoiDu(q, 2760 + 3600, false, true) || !q.faibleTentee);
+    // envoi commence sur le Mac, fini 1 min apres la coupure : le message des 45 min part quand meme
+    q.magie = 0; memoirePrete(q, 0); commencerTest(q, 0); lectureDue(q, 0, true); lectureDue(q, 60, false);
+    noterSucces(q, 120, false); noterTest(q, 120, false); assert(envoiDu(q, 2760, false, false));
+    noterSucces(q, 2800, false); noterTest(q, 2800, false); assert(!envoiDu(q, 6000, false, false));
+    // faux contacts : le test n'est pas consomme
+    q.magie = 0; memoirePrete(q, 0); commencerTest(q, 0); lectureDue(q, 0, true); noterSucces(q, 0, true); uint32_t x = 0;
+    for (int i = 0; i < 6; i++) { lectureDue(q, x += 60, false); lectureDue(q, x += 60, true); assert(!envoiDu(q, x, true, false)); }
+    assert(q.test == 3); lectureDue(q, x += 60, false); lectureDue(q, x += 700, true); assert(envoiDu(q, x, true, false));
   }
   // memoire au hasard : effacee
   memset(&m, 0xA5, sizeof m); memoirePrete(m, 7); assert(m.n == 0 && m.magie == MAGIE);

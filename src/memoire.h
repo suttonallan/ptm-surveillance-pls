@@ -25,6 +25,7 @@ const uint32_t BILAN_MAX_S = 24UL * HEURE_S;      // sinon, au plus tard a 24 h
 const uint32_t BARRES_OFF_S = 24UL * HEURE_S;     // barres eteintes trop longtemps
 const uint32_t LECTURE_S = 900UL;                 // version d'etude : aux 15 min, plus une a chaque bascule
 const uint32_t TEST_PILE_S = 2700UL;              // test d'installation : 45 min apres la coupure
+const uint32_t COUPURE_TEST_S = 600UL;            // plus court : changement de prise ou faux contact
 const uint8_t RETOURS_TEST = 3;
 const int16_t PAS_LU = -9999;
 const int MAX_LECTURES = 300;
@@ -55,6 +56,7 @@ struct Memoire {
   uint8_t faibleTentee;    // dernier message de pile faible deja tente
   uint8_t effondree;       // la pile a flanche pendant un envoi : plus de radio avant les barres
   uint8_t shtVu;           // un SHT40 a deja repondu : ne jamais prendre l'AHT20 de la piece pour lui
+  uint32_t testDebut;      // debut du test d'installation
   uint8_t test;            // test d'installation : retours du courant qui enverront encore un message
   uint8_t testDu;          // le courant vient de revenir pendant le test : message a envoyer
   uint8_t testPile;        // message de test sur pile deja envoye depuis la derniere coupure
@@ -87,7 +89,7 @@ inline bool lectureDue(Memoire &m, uint32_t t, bool barres) {
     m.echecs = 0;
   }
   // Test d'installation : la carte a quitte l'ordinateur ou le chargeur, et le courant revient.
-  if (barres && m.barresPrec == 0 && m.test > 0) m.testDu = 1;
+  if (barres && m.barresPrec == 0 && m.test > 0 && t - m.barresVues >= COUPURE_TEST_S) m.testDu = 1;
   if (barres) m.testPile = 0;
   // barres eteintes : le compte part de la derniere fois qu'on les a vues allumees
   if (barres) { m.barresVues = t; m.faibleTentee = 0; m.effondree = 0; }
@@ -136,10 +138,11 @@ inline void noterSucces(Memoire &m, uint32_t t, bool barres) {
 
 // Test d'installation, automatique. Il commence quand la carte demarre a neuf (branchee a
 // l'ordinateur) et couvre les 3 coupures de courant suivantes : ordinateur -> chargeur -> piano, plus
-// une marge. Chaque fois : un message sur pile apres 45 min, un autre des que le courant revient.
-inline void commencerTest(Memoire &m) { m.test = RETOURS_TEST; m.testDu = 0; m.testPile = 0; }
-inline void noterTest(Memoire &m, bool barres) {  // apres un envoi reussi
-  if (!barres) { m.testPile = 1; return; }
+// une marge (les coupures de moins de 10 min ne comptent pas). Chaque fois : un message sur pile apres 45 min, un autre des que le courant revient.
+inline void commencerTest(Memoire &m, uint32_t t) { m.testDebut = t; m.test = RETOURS_TEST; m.testDu = 0; m.testPile = 0; }
+inline void noterTest(Memoire &m, uint32_t t, bool barres) {  // apres un envoi reussi
+  // Un envoi commence sur l'ordinateur et fini juste apres la coupure ne compte pas.
+  if (!barres) { if (t - m.barresVues >= TEST_PILE_S) m.testPile = 1; return; }
   if (m.testDu && m.test > 0) m.test--;
   m.testDu = 0;
 }
